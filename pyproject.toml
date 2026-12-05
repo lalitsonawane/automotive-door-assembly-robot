@@ -1,0 +1,16 @@
+[project]
+name = "automotive-door-assembly-robot"
+version = "0.1.0"
+description = "Compact 7-DOF automotive factory robot simulation in MuJoCo Studio for picking doors from stock and fitting them into a car body"
+requires-python = ">=3.11"
+dependencies = [
+    "mujoco>=4.0.1",
+    "numpy>=1.26",
+    "scipy>=1.12",
+    "mink>=1.4.0",
+    "daqp>=0.11.0",
+]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
