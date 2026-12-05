@@ -15,59 +15,69 @@
   </script>
 </head>
 <body>
+  <a class="skip-link" href="#dashboard">Skip to dashboard controls</a>
   <div id="app">
-    <aside id="dashboard" aria-label="Robot Cell Technical Dashboard">
+    <aside id="dashboard" aria-label="Robot Cell Technical Dashboard" tabindex="-1">
       <header class="dash-header">
         <div>
           <h1>Robot Cell Dashboard</h1>
           <p class="subtitle">7-DOF Automotive Door Pick &amp; Fit</p>
         </div>
-        <span id="status-badge" class="badge badge-run">ACTIVE</span>
+        <span id="status-badge" class="badge badge-run" role="status" aria-live="polite">ACTIVE</span>
       </header>
 
-      <section class="card controls-card">
+      <section class="card controls-card" aria-labelledby="controls-heading">
+        <h2 id="controls-heading" class="controls-heading">Cell Controls</h2>
+        <p id="action-feedback" class="action-feedback" role="status" aria-live="polite"></p>
+
         <label class="checkbox-row">
-          <input type="checkbox" id="auto-loop" checked />
+          <input type="checkbox" id="auto-loop" checked aria-describedby="auto-loop-hint" />
           <span>Auto-Demo Loop (Bay 0 &amp; Bay 1)</span>
         </label>
+        <p id="auto-loop-hint" class="control-hint">When on, cycles both stock bays automatically. Shortcut: <kbd>A</kbd></p>
 
-        <div class="btn-row">
-          <button id="btn-pick-fit" class="btn btn-primary">Pick &amp; Fit</button>
-          <button id="btn-home" class="btn">Home</button>
-          <button id="btn-latch" class="btn">Latch</button>
-          <button id="btn-reset" class="btn">Reset</button>
+        <div class="btn-row" role="group" aria-label="Cycle actions">
+          <button type="button" id="btn-pick-fit" class="btn btn-primary" title="Start pick-and-fit for the selected stock bay (P)" aria-keyshortcuts="P">
+            Pick &amp; Fit
+          </button>
+          <button type="button" id="btn-home" class="btn" title="Return arm to home posture (H)" aria-keyshortcuts="H">Home</button>
+          <button type="button" id="btn-latch" class="btn" title="Toggle latch on the fitted door (L)" aria-keyshortcuts="L" aria-pressed="false" disabled>
+            Latch
+          </button>
+          <button type="button" id="btn-reset" class="btn btn-danger" title="Reset cell doors and robot state (R)" aria-keyshortcuts="R">Reset</button>
         </div>
 
         <div class="form-grid">
           <label for="stock-slot">Stock</label>
-          <select id="stock-slot">
+          <select id="stock-slot" aria-describedby="stock-hint">
             <option value="0">Bay 0: Blue Primer</option>
             <option value="1">Bay 1: Crimson Finish</option>
           </select>
+          <span id="stock-hint" class="sr-only">Stock bay used for the next manual Pick and Fit cycle.</span>
 
           <label for="cycle-speed">Speed</label>
           <div class="slider-wrap">
-            <input type="range" id="cycle-speed" min="0.4" max="2.0" step="0.05" value="1.0" />
-            <span id="cycle-speed-val">1.00x</span>
+            <input type="range" id="cycle-speed" min="0.4" max="2.0" step="0.05" value="1.0" aria-valuetext="1.00 times" />
+            <span id="cycle-speed-val" aria-hidden="true">1.00x</span>
           </div>
 
           <label for="car-x">Car X</label>
           <div class="slider-wrap">
-            <input type="range" id="car-x" min="-0.12" max="0.12" step="0.005" value="0.0" />
-            <span id="car-x-val">+0.000 m</span>
+            <input type="range" id="car-x" min="-0.12" max="0.12" step="0.005" value="0.0" aria-valuetext="+0.000 meters" />
+            <span id="car-x-val" aria-hidden="true">+0.000 m</span>
           </div>
 
           <label for="car-y">Car Y</label>
           <div class="slider-wrap">
-            <input type="range" id="car-y" min="-0.08" max="0.08" step="0.005" value="0.0" />
-            <span id="car-y-val">+0.000 m</span>
+            <input type="range" id="car-y" min="-0.08" max="0.08" step="0.005" value="0.0" aria-valuetext="+0.000 meters" />
+            <span id="car-y-val" aria-hidden="true">+0.000 m</span>
           </div>
         </div>
       </section>
 
       <details class="card" open>
         <summary>Cycle &amp; Fit Telemetry</summary>
-        <div class="phase-banner">
+        <div class="phase-banner" aria-live="polite">
           <div class="phase-title" id="phase-name">PHASE: IDLE</div>
           <div class="phase-detail" id="phase-detail">Ready to pick door from stock.</div>
         </div>
@@ -124,13 +134,14 @@
 
       <footer class="dash-footer">
         <span>Drag to orbit &bull; Scroll to zoom &bull; Right-drag to pan</span>
+        <span class="kbd-legend" aria-label="Keyboard shortcuts">Keys: <kbd>P</kbd> Pick &amp; Fit · <kbd>H</kbd> Home · <kbd>L</kbd> Latch · <kbd>R</kbd> Reset · <kbd>A</kbd> Auto</span>
         <a href="https://github.com/lalitsonawane/automotive-door-assembly-robot" target="_blank" rel="noopener noreferrer">GitHub Source (MuJoCo Studio + Python)</a>
       </footer>
     </aside>
 
-    <main id="viewport-wrap">
-      <canvas id="scene-canvas"></canvas>
-      <div class="hud-pill">
+    <main id="viewport-wrap" aria-label="3D robot cell viewport">
+      <canvas id="scene-canvas" tabindex="0" role="img" aria-label="Interactive 3D twin of the door-assembly robot cell. Use pointer drag to orbit, scroll to zoom, right-drag to pan."></canvas>
+      <div class="hud-pill" aria-hidden="true">
         Interactive 3D Twin &bull; Full MuJoCo Rigid-Body Physics in Repo
       </div>
     </main>

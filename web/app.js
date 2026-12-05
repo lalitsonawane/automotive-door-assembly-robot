@@ -761,7 +761,7 @@ function updateDoorAttachment() {
   }
 }
 
-// --- UI Bindings ---
+// --- UI Bindings (control affordance / feedback only; does not alter kinematics) ---
 const ui = {
   autoLoop: document.getElementById('auto-loop'),
   stockSlot: document.getElementById('stock-slot'),
@@ -774,6 +774,11 @@ const ui = {
   badge: document.getElementById('status-badge'),
   phaseName: document.getElementById('phase-name'),
   phaseDetail: document.getElementById('phase-detail'),
+  actionFeedback: document.getElementById('action-feedback'),
+  btnPickFit: document.getElementById('btn-pick-fit'),
+  btnHome: document.getElementById('btn-home'),
+  btnLatch: document.getElementById('btn-latch'),
+  btnReset: document.getElementById('btn-reset'),
   tGrip: document.getElementById('t-grip'),
   tMounts: document.getElementById('t-mounts'),
   tErr: document.getElementById('t-err'),
@@ -796,20 +801,63 @@ const jointRows = JOINT_NAMES.map((name) => {
   return tr.children;
 });
 
+let feedbackTimer = null;
+function announceAction(message, { warn = false } = {}) {
+  if (!ui.actionFeedback) return;
+  ui.actionFeedback.textContent = message;
+  ui.actionFeedback.classList.toggle('is-warn', warn);
+  ui.actionFeedback.classList.add('is-visible');
+  clearTimeout(feedbackTimer);
+  feedbackTimer = setTimeout(() => {
+    ui.actionFeedback.classList.remove('is-visible');
+  }, 2200);
+}
+
+function isCycleBusy() {
+  return !(state.phase === 'IDLE' || state.phase === 'DONE');
+}
+
+function syncControlInteractivity() {
+  const busy = isCycleBusy();
+  const canLatch = state.fittedSlot !== null && (state.phase === 'IDLE' || state.phase === 'DONE' || state.phase === 'HOMING');
+
+  ui.btnPickFit.classList.toggle('is-busy', busy && state.phase !== 'HOMING');
+  ui.btnPickFit.setAttribute('aria-busy', busy && state.phase !== 'HOMING' ? 'true' : 'false');
+  ui.btnHome.classList.toggle('is-busy', state.phase === 'HOMING');
+  ui.btnHome.disabled = state.phase === 'HOMING';
+
+  ui.btnLatch.disabled = !canLatch;
+  // aria-pressed reflects whether the door is currently unlatched (swinging).
+  ui.btnLatch.setAttribute('aria-pressed', state.unlatched ? 'true' : 'false');
+  // Label shows the next action when available; otherwise keep the control name.
+  ui.btnLatch.textContent = !canLatch ? 'Latch' : (state.unlatched ? 'Latch' : 'Unlatch');
+  ui.btnLatch.title = canLatch
+    ? (state.unlatched
+      ? `Latch door ${state.fittedSlot} shut (L)`
+      : `Unlatch fitted door ${state.fittedSlot} to swing on hinges (L)`)
+    : 'Available after a door has been fitted';
+
+  // Stock bay only affects the next manual start — lock while a cycle owns the FSM.
+  ui.stockSlot.disabled = busy && state.phase !== 'HOMING';
+}
+
 ui.autoLoop.addEventListener('change', () => {
   state.autoLoop = ui.autoLoop.checked;
+  announceAction(state.autoLoop ? 'Auto-demo loop enabled.' : 'Auto-demo loop paused — manual control.');
   if (state.autoLoop && (state.phase === 'IDLE' || state.phase === 'DONE')) {
     state.dwellTimer = 0.3;
   }
 });
 
-document.getElementById('btn-pick-fit').addEventListener('click', () => {
+ui.btnPickFit.addEventListener('click', () => {
   state.autoLoop = false;
   ui.autoLoop.checked = false;
   startCycle(state.stockSlot);
+  announceAction(`Pick & Fit started for Bay ${state.stockSlot}.`);
+  syncControlInteractivity();
 });
 
-document.getElementById('btn-home').addEventListener('click', () => {
+ui.btnHome.addEventListener('click', () => {
   state.autoLoop = false;
   ui.autoLoop.checked = false;
   state.vacuumOn = false;
@@ -817,10 +865,15 @@ document.getElementById('btn-home').addEventListener('click', () => {
   enterReturnHome();
   state.phase = 'HOMING';
   state.detail = 'Returning robot arm to home posture.';
+  announceAction('Homing robot arm.');
+  syncControlInteractivity();
 });
 
-document.getElementById('btn-latch').addEventListener('click', () => {
-  if (state.fittedSlot === null) return;
+ui.btnLatch.addEventListener('click', () => {
+  if (state.fittedSlot === null) {
+    announceAction('No fitted door to latch yet.', { warn: true });
+    return;
+  }
   state.autoLoop = false;
   ui.autoLoop.checked = false;
   state.unlatched = !state.unlatched;
@@ -828,30 +881,71 @@ document.getElementById('btn-latch').addEventListener('click', () => {
   state.detail = state.unlatched
     ? `Door ${state.fittedSlot} unlatched (swinging on A-pillar hinges).`
     : `Door ${state.fittedSlot} latched shut.`;
+  announceAction(state.detail);
+  syncControlInteractivity();
 });
 
-document.getElementById('btn-reset').addEventListener('click', () => {
+ui.btnReset.addEventListener('click', () => {
   resetCell(true);
+  announceAction('Cell reset — doors returned to stock, robot idle.');
+  syncControlInteractivity();
 });
 
 ui.stockSlot.addEventListener('change', () => {
   state.stockSlot = Number(ui.stockSlot.value);
   if (state.phase === 'IDLE') state.activeSlot = state.stockSlot;
+  announceAction(`Stock bay set to Bay ${state.stockSlot}.`);
 });
 
 ui.cycleSpeed.addEventListener('input', () => {
   state.speedScale = Number(ui.cycleSpeed.value);
-  ui.cycleSpeedVal.textContent = `${state.speedScale.toFixed(2)}x`;
+  const label = `${state.speedScale.toFixed(2)}x`;
+  ui.cycleSpeedVal.textContent = label;
+  ui.cycleSpeed.setAttribute('aria-valuetext', `${state.speedScale.toFixed(2)} times`);
 });
 
 ui.carX.addEventListener('input', () => {
   state.carXOffset = Number(ui.carX.value);
-  ui.carXVal.textContent = `${state.carXOffset >= 0 ? '+' : ''}${state.carXOffset.toFixed(3)} m`;
+  const label = `${state.carXOffset >= 0 ? '+' : ''}${state.carXOffset.toFixed(3)} m`;
+  ui.carXVal.textContent = label;
+  ui.carX.setAttribute('aria-valuetext', `${label.replace(' m', '')} meters`);
 });
 
 ui.carY.addEventListener('input', () => {
   state.carYOffset = Number(ui.carY.value);
-  ui.carYVal.textContent = `${state.carYOffset >= 0 ? '+' : ''}${state.carYOffset.toFixed(3)} m`;
+  const label = `${state.carYOffset >= 0 ? '+' : ''}${state.carYOffset.toFixed(3)} m`;
+  ui.carYVal.textContent = label;
+  ui.carY.setAttribute('aria-valuetext', `${label.replace(' m', '')} meters`);
+});
+
+function isTypingTarget(el) {
+  if (!el || !(el instanceof Element)) return false;
+  const tag = el.tagName;
+  return tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || el.isContentEditable;
+}
+
+window.addEventListener('keydown', (ev) => {
+  if (ev.altKey || ev.ctrlKey || ev.metaKey) return;
+  if (isTypingTarget(ev.target)) return;
+  const key = ev.key.length === 1 ? ev.key.toLowerCase() : ev.key;
+  if (key === 'p') {
+    ev.preventDefault();
+    ui.btnPickFit.click();
+  } else if (key === 'h') {
+    ev.preventDefault();
+    if (!ui.btnHome.disabled) ui.btnHome.click();
+  } else if (key === 'l') {
+    ev.preventDefault();
+    if (!ui.btnLatch.disabled) ui.btnLatch.click();
+    else announceAction('Latch unavailable until a door is fitted.', { warn: true });
+  } else if (key === 'r') {
+    ev.preventDefault();
+    ui.btnReset.click();
+  } else if (key === 'a') {
+    ev.preventDefault();
+    ui.autoLoop.checked = !ui.autoLoop.checked;
+    ui.autoLoop.dispatchEvent(new Event('change'));
+  }
 });
 
 function updateDashboard(dt) {
@@ -897,8 +991,9 @@ function updateDashboard(dt) {
   const hingeGapMm = doorHingePos.distanceTo(carHingePos) * 1000;
   const latchGapMm = doorLatchPos.distanceTo(carLatchPos) * 1000;
 
-  ui.badge.textContent = state.phase === 'IDLE' || state.phase === 'DONE' ? 'READY' : 'ACTIVE';
-  ui.badge.className = `badge ${state.phase === 'IDLE' || state.phase === 'DONE' ? 'badge-idle' : 'badge-run'}`;
+  const idleLike = state.phase === 'IDLE' || state.phase === 'DONE';
+  ui.badge.textContent = idleLike ? 'READY' : (state.phase === 'HOMING' ? 'HOMING' : 'ACTIVE');
+  ui.badge.className = `badge ${idleLike ? 'badge-idle' : state.phase === 'HOMING' ? 'badge-busy' : 'badge-run'}`;
   ui.phaseName.textContent = `PHASE: ${state.phase} (Door ${s})`;
   ui.phaseDetail.textContent = state.detail;
   ui.tGrip.textContent = `${state.vacuumOn ? 'ON' : 'OFF'} / ${state.clampClosed ? 'CLOSED' : 'OPEN'}`;
@@ -914,6 +1009,8 @@ function updateDashboard(dt) {
   ui.kSigma.textContent = sigmaMin.toFixed(3);
   ui.kPayload.textContent = `${payloadKg.toFixed(2)} kg (${(payloadKg * 9.81).toFixed(1)} N)`;
   ui.kPower.textContent = `${powerW.toFixed(1)} W`;
+
+  syncControlInteractivity();
 }
 
 // --- Main Loop ---
@@ -1009,4 +1106,5 @@ function tick(now) {
 }
 
 resetCell(false);
+syncControlInteractivity();
 requestAnimationFrame(tick);
