@@ -761,7 +761,91 @@ function updateDoorAttachment() {
   }
 }
 
-// --- UI Bindings (control affordance / feedback only; does not alter kinematics) ---
+// --- UI Bindings (operator guidance / control feedback only; does not alter kinematics) ---
+const CYCLE_STEPS = [
+  { id: 'PRE_PICK', label: '1. Pre-pick' },
+  { id: 'APPROACH_PICK', label: '2. Approach' },
+  { id: 'GRASP', label: '3. Grasp' },
+  { id: 'LIFT_FROM_STOCK', label: '4. Lift' },
+  { id: 'RETRACT_FROM_STOCK', label: '5. Retract' },
+  { id: 'SWING_TO_CAR', label: '6. Swing' },
+  { id: 'PRE_FIT_ALIGN', label: '7. Align' },
+  { id: 'INSERT_DOOR', label: '8. Insert' },
+  { id: 'SEAT_AND_LATCH', label: '9. Seat' },
+  { id: 'SEAT_SETTLE', label: '10. Settle' },
+  { id: 'RELEASE_AND_RETRACT', label: '11. Release' },
+  { id: 'RETURN_HOME', label: '12. Home' },
+  { id: 'VERIFY_SETTLED', label: '13. Verify' },
+  { id: 'DONE', label: '14. Done' },
+];
+
+const PHASE_GUIDE = {
+  IDLE: {
+    now: 'Idle — cell ready',
+    next: 'Press Pick & Fit, or leave Auto-Demo on',
+  },
+  PRE_PICK: {
+    now: 'Moving to pre-pick standoff at stock',
+    next: 'Linear approach to the door pickup pad',
+  },
+  APPROACH_PICK: {
+    now: 'Approaching stock door pickup pad',
+    next: 'Vacuum ON and clamps close (grasp)',
+  },
+  GRASP: {
+    now: 'Grasping — vacuum & clamps engaging',
+    next: 'Lift door clear of the stock cradle',
+  },
+  LIFT_FROM_STOCK: {
+    now: 'Lifting door from stock rack',
+    next: 'Retract clear of rack uprights',
+  },
+  RETRACT_FROM_STOCK: {
+    now: 'Retracting carried door from stock',
+    next: 'Swing 180° across cell toward the car',
+  },
+  SWING_TO_CAR: {
+    now: 'Swinging door toward car aperture',
+    next: 'Align door parallel to A/B pillars',
+  },
+  PRE_FIT_ALIGN: {
+    now: 'Aligning door to car body opening',
+    next: 'Insert door into the aperture',
+  },
+  INSERT_DOOR: {
+    now: 'Inserting door into car aperture',
+    next: 'Lower onto hinge pins and latch',
+  },
+  SEAT_AND_LATCH: {
+    now: 'Seating hinges & engaging B-pillar latch',
+    next: 'Brief settle dwell on the pins',
+  },
+  SEAT_SETTLE: {
+    now: 'Settling seated door on hinges',
+    next: 'Release vacuum/clamps and retract EOAT',
+  },
+  RELEASE_AND_RETRACT: {
+    now: 'Releasing EOAT and retracting from door',
+    next: 'Return arm to home posture',
+  },
+  RETURN_HOME: {
+    now: 'Returning arm to home after release',
+    next: 'Verify settled fit accuracy',
+  },
+  VERIFY_SETTLED: {
+    now: 'Verifying settled door fit',
+    next: 'Mark cycle complete (Done)',
+  },
+  DONE: {
+    now: 'Cycle complete — door fitted & verified',
+    next: 'Unlatch to swing, Reset, or wait for Auto-Demo',
+  },
+  HOMING: {
+    now: 'Homing arm to safe posture',
+    next: 'Idle when motion finishes',
+  },
+};
+
 const ui = {
   autoLoop: document.getElementById('auto-loop'),
   stockSlot: document.getElementById('stock-slot'),
@@ -776,9 +860,34 @@ const ui = {
   phaseDetail: document.getElementById('phase-detail'),
   actionFeedback: document.getElementById('action-feedback'),
   btnPickFit: document.getElementById('btn-pick-fit'),
+  btnAbort: document.getElementById('btn-abort'),
   btnHome: document.getElementById('btn-home'),
   btnLatch: document.getElementById('btn-latch'),
   btnReset: document.getElementById('btn-reset'),
+  controlBlockHint: document.getElementById('control-block-hint'),
+  confirmBar: document.getElementById('confirm-bar'),
+  confirmTitle: document.getElementById('confirm-title'),
+  confirmDetail: document.getElementById('confirm-detail'),
+  confirmYes: document.getElementById('confirm-yes'),
+  confirmNo: document.getElementById('confirm-no'),
+  opsNow: document.getElementById('ops-now'),
+  opsNext: document.getElementById('ops-next'),
+  opsBlocked: document.getElementById('ops-blocked'),
+  opsBlockRow: document.getElementById('ops-block-row'),
+  progressLabel: document.getElementById('progress-label'),
+  progressPct: document.getElementById('progress-pct'),
+  progressBar: document.getElementById('progress-bar'),
+  progressFill: document.getElementById('progress-fill'),
+  cycleStepper: document.getElementById('cycle-stepper'),
+  eoatVac: document.getElementById('eoat-vac'),
+  eoatClamp: document.getElementById('eoat-clamp'),
+  eoatPayload: document.getElementById('eoat-payload'),
+  bay0State: document.getElementById('bay-0-state'),
+  bay1State: document.getElementById('bay-1-state'),
+  carFitState: document.getElementById('car-fit-state'),
+  bay0Card: document.getElementById('bay-0-card'),
+  bay1Card: document.getElementById('bay-1-card'),
+  carFitCard: document.getElementById('car-fit-card'),
   tGrip: document.getElementById('t-grip'),
   tMounts: document.getElementById('t-mounts'),
   tErr: document.getElementById('t-err'),
@@ -801,63 +910,267 @@ const jointRows = JOINT_NAMES.map((name) => {
   return tr.children;
 });
 
+const stepperItems = CYCLE_STEPS.map((step) => {
+  const li = document.createElement('li');
+  li.dataset.phase = step.id;
+  li.innerHTML = `<span class="step-dot" aria-hidden="true"></span><span class="step-label">${step.label}</span>`;
+  ui.cycleStepper.appendChild(li);
+  return li;
+});
+
 let feedbackTimer = null;
-function announceAction(message, { warn = false } = {}) {
+let pendingConfirm = null;
+
+function announceAction(message, { warn = false, persist = false } = {}) {
   if (!ui.actionFeedback) return;
   ui.actionFeedback.textContent = message;
   ui.actionFeedback.classList.toggle('is-warn', warn);
   ui.actionFeedback.classList.add('is-visible');
   clearTimeout(feedbackTimer);
-  feedbackTimer = setTimeout(() => {
-    ui.actionFeedback.classList.remove('is-visible');
-  }, 2200);
+  if (!persist) {
+    feedbackTimer = setTimeout(() => {
+      ui.actionFeedback.classList.remove('is-visible');
+    }, 2800);
+  }
+}
+
+function isIdleLike() {
+  return state.phase === 'IDLE' || state.phase === 'DONE';
 }
 
 function isCycleBusy() {
-  return !(state.phase === 'IDLE' || state.phase === 'DONE');
+  return !isIdleLike();
+}
+
+function isCarryingDoor() {
+  return state.vacuumOn;
+}
+
+function cycleStepIndex(phase) {
+  const idx = CYCLE_STEPS.findIndex((s) => s.id === phase);
+  return idx;
+}
+
+function hideConfirm() {
+  pendingConfirm = null;
+  ui.confirmBar.hidden = true;
+}
+
+function requestConfirm({ title, detail, confirmLabel = 'Confirm', onConfirm }) {
+  pendingConfirm = onConfirm;
+  ui.confirmTitle.textContent = title;
+  ui.confirmDetail.textContent = detail;
+  ui.confirmYes.textContent = confirmLabel;
+  ui.confirmBar.hidden = false;
+  ui.confirmYes.focus();
+}
+
+ui.confirmNo.addEventListener('click', () => {
+  hideConfirm();
+  announceAction('Action cancelled.');
+});
+
+ui.confirmYes.addEventListener('click', () => {
+  const fn = pendingConfirm;
+  hideConfirm();
+  if (typeof fn === 'function') fn();
+});
+
+function bayStatus(slot) {
+  if (state.vacuumOn && state.activeSlot === slot) return { text: 'On EOAT', cls: 'bay-carried' };
+  if (state.fittedSlot === slot) {
+    return {
+      text: state.unlatched ? 'Fitted · unlatched' : 'Fitted · latched',
+      cls: state.unlatched ? 'bay-unlatched' : 'bay-fitted',
+    };
+  }
+  return { text: 'In rack', cls: 'bay-stock' };
+}
+
+function updateOperatorGuide() {
+  const guide = PHASE_GUIDE[state.phase] || { now: state.phase, next: '—' };
+  ui.opsNow.textContent = guide.now;
+  let nextText = guide.next;
+  if (state.phase === 'DONE' && state.autoLoop) {
+    nextText = `Auto-Demo will start Bay ${state.autoNextSlot} shortly`;
+  } else if (state.phase === 'IDLE' && state.autoLoop) {
+    nextText = `Auto-Demo arming Bay ${state.autoNextSlot}…`;
+  }
+  ui.opsNext.textContent = nextText;
+
+  const blocks = [];
+  if (isCycleBusy() && state.phase !== 'HOMING') {
+    blocks.push('Pick & Fit restart requires confirm — cycle already running');
+  }
+  if (state.fittedSlot === null) {
+    blocks.push('Latch locked until a door is fitted on the car');
+  } else if (!(isIdleLike() || state.phase === 'HOMING')) {
+    blocks.push('Latch locked while a pick-and-fit cycle is active');
+  }
+  if (isCycleBusy() && state.phase !== 'HOMING') {
+    blocks.push('Stock bay locked while the FSM owns the cycle');
+  }
+  if (state.phase === 'HOMING') {
+    blocks.push('Home already in progress');
+  }
+  if (isCarryingDoor()) {
+    blocks.push('Abort/Reset recommended instead of Home while carrying a door');
+  }
+
+  if (blocks.length) {
+    ui.opsBlockRow.hidden = false;
+    ui.opsBlocked.textContent = blocks[0];
+    ui.controlBlockHint.textContent = blocks.join(' · ');
+  } else {
+    ui.opsBlockRow.hidden = true;
+    ui.opsBlocked.textContent = '';
+    ui.controlBlockHint.textContent = state.fittedSlot !== null
+      ? `Door ${state.fittedSlot} on car — Unlatch swings it on A-pillar hinges.`
+      : 'Select a stock bay, then Pick & Fit. Abort recovers the cell if anything goes wrong.';
+  }
+
+  const stepIdx = cycleStepIndex(state.phase);
+  const total = CYCLE_STEPS.length;
+  let displayStep = 0;
+  let pct = 0;
+  if (state.phase === 'IDLE' || state.phase === 'HOMING') {
+    displayStep = 0;
+    pct = 0;
+  } else if (stepIdx >= 0) {
+    displayStep = stepIdx + 1;
+    pct = Math.round(((stepIdx + 1) / total) * 100);
+  }
+  ui.progressLabel.textContent = state.phase === 'HOMING'
+    ? 'Homing…'
+    : `Step ${displayStep} / ${total}`;
+  ui.progressPct.textContent = `${pct}%`;
+  ui.progressBar.setAttribute('aria-valuenow', String(pct));
+  ui.progressFill.style.width = `${pct}%`;
+
+  stepperItems.forEach((li, i) => {
+    li.classList.remove('is-done', 'is-active', 'is-todo');
+    if (state.phase === 'IDLE' || state.phase === 'HOMING') {
+      li.classList.add('is-todo');
+    } else if (stepIdx < 0) {
+      li.classList.add('is-todo');
+    } else if (i < stepIdx) {
+      li.classList.add('is-done');
+    } else if (i === stepIdx) {
+      li.classList.add('is-active');
+    } else {
+      li.classList.add('is-todo');
+    }
+  });
+
+  ui.eoatVac.textContent = state.vacuumOn ? 'ON' : 'OFF';
+  ui.eoatVac.className = `eoat-pill ${state.vacuumOn ? 'eoat-on' : 'eoat-off'}`;
+  ui.eoatClamp.textContent = state.clampClosed ? 'CLOSED' : 'OPEN';
+  ui.eoatClamp.className = `eoat-pill ${state.clampClosed ? 'eoat-on' : 'eoat-off'}`;
+  if (state.vacuumOn) {
+    ui.eoatPayload.textContent = `Door ${state.activeSlot} (${DOOR_MASS_KG} kg)`;
+    ui.eoatPayload.className = 'eoat-pill eoat-on';
+  } else {
+    ui.eoatPayload.textContent = 'Empty';
+    ui.eoatPayload.className = 'eoat-pill eoat-off';
+  }
+
+  const b0 = bayStatus(0);
+  const b1 = bayStatus(1);
+  ui.bay0State.textContent = b0.text;
+  ui.bay1State.textContent = b1.text;
+  ui.bay0Card.className = `bay-card ${b0.cls}`;
+  ui.bay1Card.className = `bay-card ${b1.cls}`;
+  if (state.fittedSlot === null) {
+    ui.carFitState.textContent = 'Empty';
+    ui.carFitCard.className = 'bay-card bay-card-car bay-stock';
+  } else {
+    ui.carFitState.textContent = state.unlatched
+      ? `Bay ${state.fittedSlot} · swinging`
+      : `Bay ${state.fittedSlot} · latched`;
+    ui.carFitCard.className = `bay-card bay-card-car ${state.unlatched ? 'bay-unlatched' : 'bay-fitted'}`;
+  }
 }
 
 function syncControlInteractivity() {
   const busy = isCycleBusy();
-  const canLatch = state.fittedSlot !== null && (state.phase === 'IDLE' || state.phase === 'DONE' || state.phase === 'HOMING');
+  const carrying = isCarryingDoor();
+  const canLatch = state.fittedSlot !== null && (isIdleLike() || state.phase === 'HOMING');
+  const canAbort = busy || carrying || state.fittedSlot !== null;
 
   ui.btnPickFit.classList.toggle('is-busy', busy && state.phase !== 'HOMING');
   ui.btnPickFit.setAttribute('aria-busy', busy && state.phase !== 'HOMING' ? 'true' : 'false');
+  ui.btnPickFit.textContent = busy && state.phase !== 'HOMING' ? 'Restart…' : 'Pick & Fit';
+
   ui.btnHome.classList.toggle('is-busy', state.phase === 'HOMING');
   ui.btnHome.disabled = state.phase === 'HOMING';
+  ui.btnHome.title = carrying
+    ? 'Home while carrying will release the door mid-air — use Abort instead (H)'
+    : state.phase === 'HOMING'
+      ? 'Already homing'
+      : 'Return arm to home posture (H)';
+
+  ui.btnAbort.disabled = !canAbort;
+  ui.btnAbort.title = canAbort
+    ? 'Abort: stop auto-demo, restore doors to stock, idle the arm (Esc)'
+    : 'Nothing to abort — cell already idle with empty car fit';
 
   ui.btnLatch.disabled = !canLatch;
-  // aria-pressed reflects whether the door is currently unlatched (swinging).
   ui.btnLatch.setAttribute('aria-pressed', state.unlatched ? 'true' : 'false');
-  // Label shows the next action when available; otherwise keep the control name.
   ui.btnLatch.textContent = !canLatch ? 'Latch' : (state.unlatched ? 'Latch' : 'Unlatch');
   ui.btnLatch.title = canLatch
     ? (state.unlatched
       ? `Latch door ${state.fittedSlot} shut (L)`
       : `Unlatch fitted door ${state.fittedSlot} to swing on hinges (L)`)
-    : 'Available after a door has been fitted';
+    : state.fittedSlot === null
+      ? 'Blocked: no fitted door on the car yet'
+      : 'Blocked: wait until the cycle reaches Done/Idle';
 
-  // Stock bay only affects the next manual start — lock while a cycle owns the FSM.
   ui.stockSlot.disabled = busy && state.phase !== 'HOMING';
+  updateOperatorGuide();
 }
 
-ui.autoLoop.addEventListener('change', () => {
-  state.autoLoop = ui.autoLoop.checked;
-  announceAction(state.autoLoop ? 'Auto-demo loop enabled.' : 'Auto-demo loop paused — manual control.');
-  if (state.autoLoop && (state.phase === 'IDLE' || state.phase === 'DONE')) {
-    state.dwellTimer = 0.3;
-  }
-});
-
-ui.btnPickFit.addEventListener('click', () => {
+function beginPickFit(slot) {
   state.autoLoop = false;
   ui.autoLoop.checked = false;
-  startCycle(state.stockSlot);
-  announceAction(`Pick & Fit started for Bay ${state.stockSlot}.`);
+  hideConfirm();
+  startCycle(slot);
+  announceAction(`Pick & Fit started for Bay ${slot}.`);
   syncControlInteractivity();
-});
+}
 
-ui.btnHome.addEventListener('click', () => {
+function runAbortReset(message) {
+  state.autoLoop = false;
+  ui.autoLoop.checked = false;
+  hideConfirm();
+  resetCell(true);
+  announceAction(message, { warn: true });
+  syncControlInteractivity();
+}
+
+function runHome() {
+  if (state.phase === 'HOMING') {
+    announceAction('Already homing.', { warn: true });
+    return;
+  }
+  if (isCarryingDoor()) {
+    requestConfirm({
+      title: 'Home while carrying a door?',
+      detail: 'Vacuum would release mid-air and leave the door out of rack. Abort restores the cell cleanly instead.',
+      confirmLabel: 'Home anyway',
+      onConfirm: () => {
+        state.autoLoop = false;
+        ui.autoLoop.checked = false;
+        state.vacuumOn = false;
+        state.clampClosed = false;
+        enterReturnHome();
+        state.phase = 'HOMING';
+        state.detail = 'Returning robot arm to home posture.';
+        announceAction('Homing after releasing carried door.', { warn: true });
+        syncControlInteractivity();
+      },
+    });
+    return;
+  }
   state.autoLoop = false;
   ui.autoLoop.checked = false;
   state.vacuumOn = false;
@@ -867,11 +1180,55 @@ ui.btnHome.addEventListener('click', () => {
   state.detail = 'Returning robot arm to home posture.';
   announceAction('Homing robot arm.');
   syncControlInteractivity();
+}
+
+ui.autoLoop.addEventListener('change', () => {
+  state.autoLoop = ui.autoLoop.checked;
+  announceAction(state.autoLoop ? 'Auto-demo loop enabled.' : 'Auto-demo loop paused — manual control.');
+  if (state.autoLoop && isIdleLike()) {
+    state.dwellTimer = 0.3;
+  }
+  syncControlInteractivity();
+});
+
+ui.btnPickFit.addEventListener('click', () => {
+  if (isCycleBusy() && state.phase !== 'HOMING') {
+    requestConfirm({
+      title: 'Restart pick-and-fit?',
+      detail: `A cycle is already in phase ${state.phase}. Restarting abandons the current motion and starts Bay ${state.stockSlot} from pre-pick.`,
+      confirmLabel: 'Restart cycle',
+      onConfirm: () => beginPickFit(state.stockSlot),
+    });
+    announceAction('Confirm restart — cycle is busy.', { warn: true, persist: true });
+    return;
+  }
+  beginPickFit(state.stockSlot);
+});
+
+ui.btnAbort.addEventListener('click', () => {
+  if (ui.btnAbort.disabled) {
+    announceAction('Nothing to abort.', { warn: true });
+    return;
+  }
+  requestConfirm({
+    title: 'Abort and restore cell?',
+    detail: 'Stops Auto-Demo, returns both doors to the stock rack, and idles the arm. Completed-cycle count is kept.',
+    confirmLabel: 'Abort & restore',
+    onConfirm: () => runAbortReset('Cycle aborted — cell restored to stock / idle.'),
+  });
+});
+
+ui.btnHome.addEventListener('click', () => {
+  runHome();
 });
 
 ui.btnLatch.addEventListener('click', () => {
   if (state.fittedSlot === null) {
-    announceAction('No fitted door to latch yet.', { warn: true });
+    announceAction('Blocked: no fitted door to latch yet. Run Pick & Fit to completion first.', { warn: true });
+    return;
+  }
+  if (!(isIdleLike() || state.phase === 'HOMING')) {
+    announceAction(`Blocked: latch waits until Done/Idle (now ${state.phase}).`, { warn: true });
     return;
   }
   state.autoLoop = false;
@@ -886,15 +1243,23 @@ ui.btnLatch.addEventListener('click', () => {
 });
 
 ui.btnReset.addEventListener('click', () => {
-  resetCell(true);
-  announceAction('Cell reset — doors returned to stock, robot idle.');
-  syncControlInteractivity();
+  if (isCycleBusy() || isCarryingDoor()) {
+    requestConfirm({
+      title: 'Reset during active work?',
+      detail: `Phase is ${state.phase}. Reset restores both doors to stock and idles the arm (same recovery as Abort).`,
+      confirmLabel: 'Reset cell',
+      onConfirm: () => runAbortReset('Cell reset — doors returned to stock, robot idle.'),
+    });
+    return;
+  }
+  runAbortReset('Cell reset — doors returned to stock, robot idle.');
 });
 
 ui.stockSlot.addEventListener('change', () => {
   state.stockSlot = Number(ui.stockSlot.value);
   if (state.phase === 'IDLE') state.activeSlot = state.stockSlot;
   announceAction(`Stock bay set to Bay ${state.stockSlot}.`);
+  syncControlInteractivity();
 });
 
 ui.cycleSpeed.addEventListener('input', () => {
@@ -927,6 +1292,17 @@ function isTypingTarget(el) {
 window.addEventListener('keydown', (ev) => {
   if (ev.altKey || ev.ctrlKey || ev.metaKey) return;
   if (isTypingTarget(ev.target)) return;
+  if (ev.key === 'Escape') {
+    ev.preventDefault();
+    if (!ui.confirmBar.hidden) {
+      hideConfirm();
+      announceAction('Action cancelled.');
+      return;
+    }
+    if (!ui.btnAbort.disabled) ui.btnAbort.click();
+    return;
+  }
+  if (!ui.confirmBar.hidden) return;
   const key = ev.key.length === 1 ? ev.key.toLowerCase() : ev.key;
   if (key === 'p') {
     ev.preventDefault();
@@ -936,8 +1312,7 @@ window.addEventListener('keydown', (ev) => {
     if (!ui.btnHome.disabled) ui.btnHome.click();
   } else if (key === 'l') {
     ev.preventDefault();
-    if (!ui.btnLatch.disabled) ui.btnLatch.click();
-    else announceAction('Latch unavailable until a door is fitted.', { warn: true });
+    ui.btnLatch.click();
   } else if (key === 'r') {
     ev.preventDefault();
     ui.btnReset.click();
@@ -991,10 +1366,13 @@ function updateDashboard(dt) {
   const hingeGapMm = doorHingePos.distanceTo(carHingePos) * 1000;
   const latchGapMm = doorLatchPos.distanceTo(carLatchPos) * 1000;
 
-  const idleLike = state.phase === 'IDLE' || state.phase === 'DONE';
+  const idleLike = isIdleLike();
+  const guide = PHASE_GUIDE[state.phase];
   ui.badge.textContent = idleLike ? 'READY' : (state.phase === 'HOMING' ? 'HOMING' : 'ACTIVE');
   ui.badge.className = `badge ${idleLike ? 'badge-idle' : state.phase === 'HOMING' ? 'badge-busy' : 'badge-run'}`;
-  ui.phaseName.textContent = `PHASE: ${state.phase} (Door ${s})`;
+  ui.phaseName.textContent = guide
+    ? `${state.phase} · Door ${s}`
+    : `PHASE: ${state.phase} (Door ${s})`;
   ui.phaseDetail.textContent = state.detail;
   ui.tGrip.textContent = `${state.vacuumOn ? 'ON' : 'OFF'} / ${state.clampClosed ? 'CLOSED' : 'OPEN'}`;
   ui.tMounts.textContent = `${state.hingeEngaged ? 'SEATED' : 'OPEN'} / ${state.latchEngaged ? 'LOCKED' : 'OPEN'}`;
