@@ -1,52 +1,115 @@
 # Automotive Door Pick-and-Fit Factory Robot (MuJoCo + MuJoCo Studio)
 
-A compact factory robotics simulation built in **MuJoCo** and **MuJoCo Studio** demonstrating an autonomous 7-DOF robot cell that picks automotive doors from a two-bay line-side stock rack and fits them onto a car body-in-white.
+A compact factory robotics cell that picks automotive doors from a two-bay line-side stock rack and fits them onto a car body-in-white.
 
-## System Overview
+Two ways to explore it:
 
-- **7-DOF Factory Robot (`cell_spec.py`)**:
-  - Linear floor transfer rail (`rail_x`, ±0.550 m stroke)
-  - 6-DOF articulated industrial arm (`j1_waist`..`j6_flange_roll`, max radial reach 1.016 m)
-  - Dual-pad vacuum & actuated parallel-clamp EOAT (`clamp_top`, `clamp_bot`, `eoat_suction_site`, `eoat_cam`)
-- **Line-Side Stock Rack & Doors (`cell_spec.py`)**:
-  - Two-bay padded dunnage rack at `y = -0.580 m` (`Bay 0` Blue Primer, `Bay 1` Crimson Finish)
-  - Doors modeled at `480 × 44 × 475 mm` (`6.50 kg`) with window frame, tinted glass, handle/mirror, pickup boss, A-pillar drop-in hinge pins (`140 mm` pitch), and B-pillar latch striker
-- **Car Body-in-White (`cell_spec.py`)**:
-  - Mounted on assembly skids at `y = +0.860 m` (door plane at `y = +0.520 m`) with open door aperture, A-pillar hinge cradles, and B-pillar striker catch
-- **Differential IK & Pick-and-Fit Controller (`door_controller.py`)**:
-  - 7-DOF Mink DLS + DAQP QP differential IK solver (`RobotIKSolver`)
-  - Autonomous FSM (`DoorAssemblyController`): `PRE_PICK` → `APPROACH_PICK` → `GRASP` → `LIFT_FROM_STOCK` → `RETRACT_FROM_STOCK` → `SWING_TO_CAR` → `PRE_FIT_ALIGN` → `INSERT_DOOR` → `SEAT_AND_LATCH` → `RELEASE_AND_RETRACT` → `RETURN_HOME` → `VERIFY_SETTLED`
-  - Physical site-based vacuum weld (`vac_weld_{slot}`) during transport and physical A-pillar hinge (`mjEQ_CONNECT`) + B-pillar latch engagement upon seating
-- **Live MuJoCo Studio Dashboard (`sim_plugin.py`, `viewer_plugin.py`, `messages.py`)**:
-  - Left-docked non-overlapping Dear ImGui dashboard displaying live phase, vacuum/clamp/hinge/latch state, fit position/angle error, TCP kinematics, Jacobian `sigma_min`, joint efforts, mechanical power, and cell dimensions
-  - Supports **Auto-Demo Loop**, manual **Pick & Fit**, **Home**, **Latch / Unlatch** (swinging the fitted door on its A-pillar hinges), **Reset**, and live car body X/Y offset tuning
+| Path | What you get |
+| --- | --- |
+| **Browser 3D twin** (`index.html` + `web/`) | Instant Three.js demo with an operator dashboard (cycle guide, EOAT/bay status, keyboard controls). Analytical Jacobian DLS IK — no MuJoCo install. |
+| **Full MuJoCo + Studio** (Python) | Rigid-body physics, Mink/DAQP IK, physical vacuum welds & hinge/latch constraints, Dear ImGui dashboard. |
 
-## Quick Start
+## Quick start — browser twin
 
-### Option A: Browser 3D Twin (Static / Vercel-Ready)
-Open `index.html` via any local static server (or deploy directly to Vercel from GitHub):
 ```bash
 python3 -m http.server 8000
 ```
-Then open `http://localhost:8000/`. Uses Three.js WebGL + analytical 7-DOF Jacobian DLS IK and displays the left-side technical dashboard.
 
-### Option B: Full MuJoCo Rigid-Body Physics + MuJoCo Studio
+Open [http://localhost:8000/](http://localhost:8000/).
 
-#### 1. Create Environment & Install Dependencies
+Or deploy the static site (this repo includes `vercel.json`).
+
+### Operator dashboard (left panel)
+
+Controls stay in the dashboard column so they never overlay the robot meshes.
+
+- **Operator Guide** — *Now* / *Next* / *Blocked* text tied to the live FSM phase
+- **Cycle progress** — step `N/14`, progress bar, and a compact sequence stepper
+- **EOAT strip** — Vacuum · Clamps · Payload (which door is carried)
+- **Bay cards** — Bay 0 / Bay 1 / Car fit: *In rack*, *On EOAT*, *Fitted · latched|unlatched*
+- **Telemetry** — phase detail, grip/mount state, fit errors, TCP kinematics (expand *Kinematics* / *Dimensions* as needed)
+
+### Controls
+
+| Control | Action |
+| --- | --- |
+| **Auto-Demo Loop** | Alternates Bay 0 ↔ Bay 1 when idle/done |
+| **Pick & Fit** | Start (or confirm-restart) a cycle for the selected stock bay |
+| **Abort** | Stop auto-demo, restore both doors to stock, idle the arm (confirm) |
+| **Home** | Return arm to home; warns if a door is still on the EOAT |
+| **Latch / Unlatch** | After a fit is done — swing the door on A-pillar hinges |
+| **Reset** | Restore stock + idle (confirms if a cycle is active) |
+| **Stock / Speed / Car X·Y** | Bay selection, playback speed, car body offset |
+
+Mid-cycle, **Pick & Fit** becomes **Restart…** and asks for confirmation. **Latch** stays disabled until the cycle reaches Done/Idle with a fitted door.
+
+### Keyboard shortcuts
+
+Focus the page (not a text field), then:
+
+| Key | Action |
+| --- | --- |
+| `P` | Pick & Fit / Restart… |
+| `H` | Home |
+| `L` | Latch / Unlatch |
+| `R` | Reset |
+| `A` | Toggle Auto-Demo |
+| `Esc` | Cancel confirm dialog, or Abort |
+
+3D view: drag to orbit · scroll to zoom · right-drag to pan.
+
+### Pick-and-fit sequence (14 steps)
+
+`PRE_PICK` → `APPROACH_PICK` → `GRASP` → `LIFT_FROM_STOCK` → `RETRACT_FROM_STOCK` → `SWING_TO_CAR` → `PRE_FIT_ALIGN` → `INSERT_DOOR` → `SEAT_AND_LATCH` → `SEAT_SETTLE` → `RELEASE_AND_RETRACT` → `RETURN_HOME` → `VERIFY_SETTLED` → `DONE`
+
+The browser twin mirrors this FSM with analytical IK; the Python controller drives the same stages under MuJoCo physics.
+
+## System overview
+
+- **7-DOF factory robot** (`cell_spec.py`): floor rail `rail_x` (±0.550 m), 6-DOF arm (`j1_waist`…`j6_flange_roll`, max radial reach 1.016 m), dual-pad vacuum + parallel clamps
+- **Stock rack & doors**: Y = −0.580 m; Bay 0 Blue Primer / Bay 1 Crimson Finish; door `480 × 44 × 475 mm`, 6.50 kg; A-pillar hinge pins at 140 mm pitch
+- **Car body-in-white**: skids at Y = +0.860 m; door plane Y = +0.520 m; hinge cradles + B-pillar latch
+- **Controller** (`door_controller.py`): Mink DLS + DAQP QP IK; vacuum weld during transport; A-pillar `mjEQ_CONNECT` + latch on seat
+- **MuJoCo Studio UI** (`sim_plugin.py`, `viewer_plugin.py`, `messages.py`): left-docked Dear ImGui dashboard (phase, grip/mount, fit error, TCP, σ_min, efforts, power)
+
+## Repo layout
+
+```
+index.html          Browser twin shell + operator dashboard markup
+web/app.js          Three.js scene, analytical IK, FSM twin, UI bindings
+web/styles.css      Dashboard layout (controls stay out of the viewport)
+cell_spec.py        MuJoCo MJCF cell: robot, rack, doors, car BIW
+door_controller.py  Differential IK + DoorAssemblyController FSM
+sim_plugin.py       Studio sim plugin / messaging
+viewer_plugin.py    Studio viewer / ImGui dashboard
+messages.py         Shared UI message types
+verify_pick_and_fit.py   Headless pick-and-fit verification
+vercel.json         Static deploy config
+```
+
+## Full MuJoCo + MuJoCo Studio
+
+### 1. Environment
+
 ```bash
 uv venv ~/.venvs/mujoco-studio --python 3.11
 uv pip install --python ~/.venvs/mujoco-studio/bin/python "mujoco>=4.0.1" numpy scipy mink daqp
 ```
 
-#### 2. Run Headless Verification
+### 2. Headless verification
+
 ```bash
 ~/.venvs/mujoco-studio/bin/python verify_pick_and_fit.py
 ```
-Runs full pick-and-fit verification across both stock bays (including shifted car body pose) and verifies settled position/orientation error after robot release and retreat.
 
-#### 3. Launch Live MuJoCo Studio Viewer
-If using the MuJoCo Studio sidecar daemon (`studiod.py`) or `mujoco.studio.launch_web`:
+Runs pick-and-fit across both stock bays (including shifted car pose) and checks settled pose after release.
+
+### 3. Live Studio viewer
+
+With the MuJoCo Studio sidecar (`studiod.py`) or `mujoco.studio.launch_web`:
+
 ```bash
 ~/.venvs/mujoco-studio/bin/python /path/to/studiod.py --workspace_dir="$(pwd)"
 ```
-Then open `http://localhost:8080/` in your browser.
+
+Then open [http://localhost:8080/](http://localhost:8080/).
