@@ -15,59 +15,142 @@
   </script>
 </head>
 <body>
+  <a class="skip-link" href="#dashboard">Skip to dashboard controls</a>
   <div id="app">
-    <aside id="dashboard" aria-label="Robot Cell Technical Dashboard">
+    <aside id="dashboard" aria-label="Robot Cell Technical Dashboard" tabindex="-1">
       <header class="dash-header">
         <div>
           <h1>Robot Cell Dashboard</h1>
           <p class="subtitle">7-DOF Automotive Door Pick &amp; Fit</p>
         </div>
-        <span id="status-badge" class="badge badge-run">ACTIVE</span>
+        <span id="status-badge" class="badge badge-run" role="status" aria-live="polite">ACTIVE</span>
       </header>
 
-      <section class="card controls-card">
+      <section class="card ops-card" aria-labelledby="ops-heading">
+        <h2 id="ops-heading" class="controls-heading">Operator Guide</h2>
+        <div class="ops-now-next" aria-live="polite">
+          <div class="ops-row">
+            <span class="ops-label">Now</span>
+            <span id="ops-now" class="ops-value">Idle — ready for Pick &amp; Fit</span>
+          </div>
+          <div class="ops-row">
+            <span class="ops-label">Next</span>
+            <span id="ops-next" class="ops-value">Start a cycle or enable Auto-Demo</span>
+          </div>
+          <div class="ops-row ops-row-block" id="ops-block-row" hidden>
+            <span class="ops-label">Blocked</span>
+            <span id="ops-blocked" class="ops-value ops-blocked-text"></span>
+          </div>
+        </div>
+
+        <div class="progress-wrap" aria-label="Cycle progress">
+          <div class="progress-meta">
+            <span id="progress-label">Step 0 / 14</span>
+            <span id="progress-pct">0%</span>
+          </div>
+          <div class="progress-track" role="progressbar" id="progress-bar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+            <div id="progress-fill" class="progress-fill"></div>
+          </div>
+        </div>
+
+        <ol id="cycle-stepper" class="cycle-stepper" aria-label="Pick-and-fit sequence"></ol>
+
+        <div class="eoat-strip" aria-label="End-of-arm tooling status">
+          <div class="eoat-item">
+            <span class="eoat-k">Vacuum</span>
+            <span id="eoat-vac" class="eoat-pill eoat-off">OFF</span>
+          </div>
+          <div class="eoat-item">
+            <span class="eoat-k">Clamps</span>
+            <span id="eoat-clamp" class="eoat-pill eoat-off">OPEN</span>
+          </div>
+          <div class="eoat-item eoat-item-wide">
+            <span class="eoat-k">Payload</span>
+            <span id="eoat-payload" class="eoat-pill eoat-off">Empty</span>
+          </div>
+        </div>
+
+        <div class="bay-strip" aria-label="Stock bay door status">
+          <div class="bay-card" id="bay-0-card">
+            <div class="bay-title">Bay 0 · Blue</div>
+            <div id="bay-0-state" class="bay-state">In rack</div>
+          </div>
+          <div class="bay-card" id="bay-1-card">
+            <div class="bay-title">Bay 1 · Crimson</div>
+            <div id="bay-1-state" class="bay-state">In rack</div>
+          </div>
+          <div class="bay-card bay-card-car" id="car-fit-card">
+            <div class="bay-title">Car fit</div>
+            <div id="car-fit-state" class="bay-state">Empty</div>
+          </div>
+        </div>
+      </section>
+
+      <section class="card controls-card" aria-labelledby="controls-heading">
+        <h2 id="controls-heading" class="controls-heading">Cell Controls</h2>
+        <p id="action-feedback" class="action-feedback" role="status" aria-live="polite"></p>
+
+        <div id="confirm-bar" class="confirm-bar" hidden role="alertdialog" aria-labelledby="confirm-title" aria-describedby="confirm-detail">
+          <div id="confirm-title" class="confirm-title">Confirm action</div>
+          <p id="confirm-detail" class="confirm-detail"></p>
+          <div class="confirm-actions">
+            <button type="button" id="confirm-yes" class="btn btn-danger">Confirm</button>
+            <button type="button" id="confirm-no" class="btn">Cancel</button>
+          </div>
+        </div>
+
         <label class="checkbox-row">
-          <input type="checkbox" id="auto-loop" checked />
+          <input type="checkbox" id="auto-loop" checked aria-describedby="auto-loop-hint" />
           <span>Auto-Demo Loop (Bay 0 &amp; Bay 1)</span>
         </label>
+        <p id="auto-loop-hint" class="control-hint">When on, cycles both stock bays automatically. Shortcut: <kbd>A</kbd></p>
 
-        <div class="btn-row">
-          <button id="btn-pick-fit" class="btn btn-primary">Pick &amp; Fit</button>
-          <button id="btn-home" class="btn">Home</button>
-          <button id="btn-latch" class="btn">Latch</button>
-          <button id="btn-reset" class="btn">Reset</button>
+        <div class="btn-row btn-row-2" role="group" aria-label="Cycle actions">
+          <button type="button" id="btn-pick-fit" class="btn btn-primary" title="Start pick-and-fit for the selected stock bay (P)" aria-keyshortcuts="P">
+            Pick &amp; Fit
+          </button>
+          <button type="button" id="btn-abort" class="btn btn-danger" title="Abort the active cycle and restore the cell (Esc)" aria-keyshortcuts="Escape" disabled>
+            Abort
+          </button>
+          <button type="button" id="btn-home" class="btn" title="Return arm to home posture (H)" aria-keyshortcuts="H">Home</button>
+          <button type="button" id="btn-latch" class="btn" title="Toggle latch on the fitted door (L)" aria-keyshortcuts="L" aria-pressed="false" disabled>
+            Latch
+          </button>
+          <button type="button" id="btn-reset" class="btn" title="Reset cell doors and robot state (R)" aria-keyshortcuts="R">Reset</button>
         </div>
+        <p id="control-block-hint" class="control-hint control-block-hint" aria-live="polite"></p>
 
         <div class="form-grid">
           <label for="stock-slot">Stock</label>
-          <select id="stock-slot">
+          <select id="stock-slot" aria-describedby="stock-hint">
             <option value="0">Bay 0: Blue Primer</option>
             <option value="1">Bay 1: Crimson Finish</option>
           </select>
+          <span id="stock-hint" class="sr-only">Stock bay used for the next manual Pick and Fit cycle.</span>
 
           <label for="cycle-speed">Speed</label>
           <div class="slider-wrap">
-            <input type="range" id="cycle-speed" min="0.4" max="2.0" step="0.05" value="1.0" />
-            <span id="cycle-speed-val">1.00x</span>
+            <input type="range" id="cycle-speed" min="0.4" max="2.0" step="0.05" value="1.0" aria-valuetext="1.00 times" />
+            <span id="cycle-speed-val" aria-hidden="true">1.00x</span>
           </div>
 
           <label for="car-x">Car X</label>
           <div class="slider-wrap">
-            <input type="range" id="car-x" min="-0.12" max="0.12" step="0.005" value="0.0" />
-            <span id="car-x-val">+0.000 m</span>
+            <input type="range" id="car-x" min="-0.12" max="0.12" step="0.005" value="0.0" aria-valuetext="+0.000 meters" />
+            <span id="car-x-val" aria-hidden="true">+0.000 m</span>
           </div>
 
           <label for="car-y">Car Y</label>
           <div class="slider-wrap">
-            <input type="range" id="car-y" min="-0.08" max="0.08" step="0.005" value="0.0" />
-            <span id="car-y-val">+0.000 m</span>
+            <input type="range" id="car-y" min="-0.08" max="0.08" step="0.005" value="0.0" aria-valuetext="+0.000 meters" />
+            <span id="car-y-val" aria-hidden="true">+0.000 m</span>
           </div>
         </div>
       </section>
 
       <details class="card" open>
         <summary>Cycle &amp; Fit Telemetry</summary>
-        <div class="phase-banner">
+        <div class="phase-banner" aria-live="polite">
           <div class="phase-title" id="phase-name">PHASE: IDLE</div>
           <div class="phase-detail" id="phase-detail">Ready to pick door from stock.</div>
         </div>
@@ -83,7 +166,7 @@
         </table>
       </details>
 
-      <details class="card" open>
+      <details class="card">
         <summary>Kinematics &amp; Dynamics</summary>
         <table class="kv-table">
           <tbody>
@@ -103,7 +186,7 @@
         </table>
       </details>
 
-      <details class="card" open>
+      <details class="card">
         <summary>Cell &amp; Hardware Dimensions</summary>
         <table class="kv-table">
           <tbody>
@@ -123,16 +206,14 @@
       </details>
 
       <footer class="dash-footer">
-        <span>Drag to orbit &bull; Scroll to zoom &bull; Right-drag to pan</span>
+        <span>3D twin: drag orbit · scroll zoom · right-drag pan</span>
+        <span class="kbd-legend" aria-label="Keyboard shortcuts">Keys: <kbd>P</kbd> Pick · <kbd>H</kbd> Home · <kbd>L</kbd> Latch · <kbd>R</kbd> Reset · <kbd>A</kbd> Auto · <kbd>Esc</kbd> Abort</span>
         <a href="https://github.com/lalitsonawane/automotive-door-assembly-robot" target="_blank" rel="noopener noreferrer">GitHub Source (MuJoCo Studio + Python)</a>
       </footer>
     </aside>
 
-    <main id="viewport-wrap">
-      <canvas id="scene-canvas"></canvas>
-      <div class="hud-pill">
-        Interactive 3D Twin &bull; Full MuJoCo Rigid-Body Physics in Repo
-      </div>
+    <main id="viewport-wrap" aria-label="3D robot cell viewport">
+      <canvas id="scene-canvas" tabindex="0" role="img" aria-label="Interactive 3D twin of the door-assembly robot cell. Use pointer drag to orbit, scroll to zoom, right-drag to pan. Operator status lives in the left dashboard."></canvas>
     </main>
   </div>
 
