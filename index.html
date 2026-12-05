@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Automotive Door Pick-and-Fit Factory Robot — 3D Cell & Telemetry</title>
+  <link rel="stylesheet" href="web/styles.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div id="app">
+    <aside id="dashboard" aria-label="Robot Cell Technical Dashboard">
+      <header class="dash-header">
+        <div>
+          <h1>Robot Cell Dashboard</h1>
+          <p class="subtitle">7-DOF Automotive Door Pick &amp; Fit</p>
+        </div>
+        <span id="status-badge" class="badge badge-run">ACTIVE</span>
+      </header>
+
+      <section class="card controls-card">
+        <label class="checkbox-row">
+          <input type="checkbox" id="auto-loop" checked />
+          <span>Auto-Demo Loop (Bay 0 &amp; Bay 1)</span>
+        </label>
+
+        <div class="btn-row">
+          <button id="btn-pick-fit" class="btn btn-primary">Pick &amp; Fit</button>
+          <button id="btn-home" class="btn">Home</button>
+          <button id="btn-latch" class="btn">Latch</button>
+          <button id="btn-reset" class="btn">Reset</button>
+        </div>
+
+        <div class="form-grid">
+          <label for="stock-slot">Stock</label>
+          <select id="stock-slot">
+            <option value="0">Bay 0: Blue Primer</option>
+            <option value="1">Bay 1: Crimson Finish</option>
+          </select>
+
+          <label for="cycle-speed">Speed</label>
+          <div class="slider-wrap">
+            <input type="range" id="cycle-speed" min="0.4" max="2.0" step="0.05" value="1.0" />
+            <span id="cycle-speed-val">1.00x</span>
+          </div>
+
+          <label for="car-x">Car X</label>
+          <div class="slider-wrap">
+            <input type="range" id="car-x" min="-0.12" max="0.12" step="0.005" value="0.0" />
+            <span id="car-x-val">+0.000 m</span>
+          </div>
+
+          <label for="car-y">Car Y</label>
+          <div class="slider-wrap">
+            <input type="range" id="car-y" min="-0.08" max="0.08" step="0.005" value="0.0" />
+            <span id="car-y-val">+0.000 m</span>
+          </div>
+        </div>
+      </section>
+
+      <details class="card" open>
+        <summary>Cycle &amp; Fit Telemetry</summary>
+        <div class="phase-banner">
+          <div class="phase-title" id="phase-name">PHASE: IDLE</div>
+          <div class="phase-detail" id="phase-detail">Ready to pick door from stock.</div>
+        </div>
+        <table class="kv-table">
+          <tbody>
+            <tr><td>Vacuum / Clamps</td><td id="t-grip">OFF / OPEN</td></tr>
+            <tr><td>Hinges / Latch</td><td id="t-mounts">OPEN / OPEN</td></tr>
+            <tr><td>Fit Pos / Ang Err</td><td id="t-err">-- mm / -- deg</td></tr>
+            <tr><td>Hinge / Latch Gap</td><td id="t-gaps">-- mm / -- mm</td></tr>
+            <tr><td>Cycle / Completed</td><td id="t-cycle">0.00 s / 0 done</td></tr>
+            <tr><td>Verification</td><td id="t-verified">PENDING</td></tr>
+          </tbody>
+        </table>
+      </details>
+
+      <details class="card" open>
+        <summary>Kinematics &amp; Dynamics</summary>
+        <table class="kv-table">
+          <tbody>
+            <tr><td>TCP (X, Y, Z)</td><td id="k-tcp">+0.000, +0.000, +0.000 m</td></tr>
+            <tr><td>TCP Linear Vel</td><td id="k-vel">0.000 m/s</td></tr>
+            <tr><td>Radial Reach</td><td id="k-reach">0.000 m (0%)</td></tr>
+            <tr><td>Jacobian &sigma;<sub>min</sub></td><td id="k-sigma">0.000</td></tr>
+            <tr><td>Carried Payload</td><td id="k-payload">0.00 kg (0.0 N)</td></tr>
+            <tr><td>Mech Power Sum</td><td id="k-power">0.0 W</td></tr>
+          </tbody>
+        </table>
+        <table class="joint-table">
+          <thead>
+            <tr><th>Axis</th><th>Pos</th><th>Est. Effort</th></tr>
+          </thead>
+          <tbody id="joint-tbody"></tbody>
+        </table>
+      </details>
+
+      <details class="card" open>
+        <summary>Cell &amp; Hardware Dimensions</summary>
+        <table class="kv-table">
+          <tbody>
+            <tr><td>DOFs</td><td>7 (1 Rail + 6 Arm) + 2 Clamps</td></tr>
+            <tr><td>Rail Stroke</td><td>&plusmn;0.550 m (1.100 m span)</td></tr>
+            <tr><td>Link Lengths</td><td>L1=0.420 m, L2=0.380 m</td></tr>
+            <tr><td>Turret / Shoulder Z</td><td>0.340 m / 0.480 m</td></tr>
+            <tr><td>Wrist + EOAT</td><td>0.161 m (Max R=1.016 m)</td></tr>
+            <tr><td>EOAT Grip</td><td>2&times; &Oslash;52mm vac + 32mm clamp</td></tr>
+            <tr><td>Door Size (W&times;T&times;H)</td><td>480 &times; 44 &times; 475 mm (6.50 kg)</td></tr>
+            <tr><td>Hinge Pin Pitch</td><td>140 mm (Z=0.38 / 0.52 m)</td></tr>
+            <tr><td>Stock Rack</td><td>Y=&minus;0.580 m, Bays X=&plusmn;0.340 m</td></tr>
+            <tr><td>Car Door Bay</td><td>Y=+0.520 m (566 &times; 515 mm)</td></tr>
+            <tr><td>MuJoCo Physics</td><td>dt=2 ms, IMPLICITFAST + Mink/DAQP</td></tr>
+          </tbody>
+        </table>
+      </details>
+
+      <footer class="dash-footer">
+        <span>Drag to orbit &bull; Scroll to zoom &bull; Right-drag to pan</span>
+        <a href="https://github.com/lalitsonawane/automotive-door-assembly-robot" target="_blank" rel="noopener noreferrer">GitHub Source (MuJoCo Studio + Python)</a>
+      </footer>
+    </aside>
+
+    <main id="viewport-wrap">
+      <canvas id="scene-canvas"></canvas>
+      <div class="hud-pill">
+        Interactive 3D Twin &bull; Full MuJoCo Rigid-Body Physics in Repo
+      </div>
+    </main>
+  </div>
+
+  <script type="module" src="web/app.js"></script>
+</body>
+</html>

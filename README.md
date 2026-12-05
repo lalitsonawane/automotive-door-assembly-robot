@@ -23,19 +23,28 @@ A compact factory robotics simulation built in **MuJoCo** and **MuJoCo Studio** 
 
 ## Quick Start
 
-### 1. Create Environment & Install Dependencies
+### Option A: Browser 3D Twin (Static / Vercel-Ready)
+Open `index.html` via any local static server (or deploy directly to Vercel from GitHub):
+```bash
+python3 -m http.server 8000
+```
+Then open `http://localhost:8000/`. Uses Three.js WebGL + analytical 7-DOF Jacobian DLS IK and displays the left-side technical dashboard.
+
+### Option B: Full MuJoCo Rigid-Body Physics + MuJoCo Studio
+
+#### 1. Create Environment & Install Dependencies
 ```bash
 uv venv ~/.venvs/mujoco-studio --python 3.11
 uv pip install --python ~/.venvs/mujoco-studio/bin/python "mujoco>=4.0.1" numpy scipy mink daqp
 ```
 
-### 2. Run Headless Verification
+#### 2. Run Headless Verification
 ```bash
 ~/.venvs/mujoco-studio/bin/python verify_pick_and_fit.py
 ```
 Runs full pick-and-fit verification across both stock bays (including shifted car body pose) and verifies settled position/orientation error after robot release and retreat.
 
-### 3. Launch Live MuJoCo Studio Viewer
+#### 3. Launch Live MuJoCo Studio Viewer
 If using the MuJoCo Studio sidecar daemon (`studiod.py`) or `mujoco.studio.launch_web`:
 ```bash
 ~/.venvs/mujoco-studio/bin/python /path/to/studiod.py --workspace_dir="$(pwd)"

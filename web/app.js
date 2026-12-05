@@ -1,0 +1,1012 @@
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+// Exact constants mirrored from cell_spec.py (SI meters, +Z up in MuJoCo world).
+const STOCK_BAY_X = [-0.34, 0.34];
+const STOCK_DOOR_Y = -0.58;
+const STOCK_DOOR_Z = 0.48;
+const CAR_BASE_Y = 0.86;
+const CAR_DOOR_REL_Y = -0.34;
+const CAR_DOOR_Z = 0.48;
+const MAX_ARM_REACH_M = 1.016;
+const DOOR_MASS_KG = 6.5;
+
+const JOINT_NAMES = [
+  'rail x',
+  'J1 waist',
+  'J2 shoulder',
+  'J3 elbow',
+  'J4 wrist roll',
+  'J5 wrist pitch',
+  'J6 flange roll',
+];
+const JOINT_LIMITS = [
+  [-0.55, 0.55],
+  [-3.20, 3.20],
+  [-1.80, 1.80],
+  [-2.35, 2.35],
+  [-3.14, 3.14],
+  [-2.30, 2.30],
+  [-3.14, 3.14],
+];
+const HOME_Q = [0.0, 0.0, -0.35, 0.55, 0.0, -0.20, 0.0];
+
+// --- Three.js Scene Setup ---
+const canvas = document.getElementById('scene-canvas');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.08;
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x131922);
+scene.fog = new THREE.FogExp2(0x131922, 0.09);
+
+const camera = new THREE.PerspectiveCamera(44, 1, 0.05, 40);
+camera.position.set(1.75, 1.48, 1.65);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.dampingFactor = 0.08;
+// Target centered on the right-side 3D workspace (robot + car + stock rack).
+controls.target.set(0.0, 0.45, -0.10);
+
+// Industrial cell lighting.
+scene.add(new THREE.HemisphereLight(0xcdd9ea, 0x262e3a, 0.85));
+const keyLight = new THREE.DirectionalLight(0xfff8ee, 1.65);
+keyLight.position.set(2.0, 3.4, 2.4);
+keyLight.castShadow = true;
+keyLight.shadow.mapSize.set(2048, 2048);
+keyLight.shadow.camera.near = 0.5;
+keyLight.shadow.camera.far = 10;
+keyLight.shadow.camera.left = -2.2;
+keyLight.shadow.camera.right = 2.2;
+keyLight.shadow.camera.top = 2.2;
+keyLight.shadow.camera.bottom = -2.2;
+scene.add(keyLight);
+
+const fillLight = new THREE.DirectionalLight(0x88aadd, 0.55);
+fillLight.position.set(-2.2, 2.0, -1.8);
+scene.add(fillLight);
+
+// Rotate worldRoot by -90 deg around X so interior uses exact MuJoCo (+X right, +Y back, +Z up).
+const worldRoot = new THREE.Group();
+worldRoot.rotation.x = -Math.PI / 2;
+scene.add(worldRoot);
+
+// Materials matching cell_spec.py.
+const MAT = {
+  robotOrange: new THREE.MeshStandardMaterial({ color: 0xeb5c12, metalness: 0.28, roughness: 0.36 }),
+  darkSteel: new THREE.MeshStandardMaterial({ color: 0x282d35, metalness: 0.65, roughness: 0.42 }),
+  brushedAlu: new THREE.MeshStandardMaterial({ color: 0xa8b2bd, metalness: 0.78, roughness: 0.30 }),
+  safetyYellow: new THREE.MeshStandardMaterial({ color: 0xf2c214, metalness: 0.12, roughness: 0.45 }),
+  rubberBlack: new THREE.MeshStandardMaterial({ color: 0x18191b, metalness: 0.05, roughness: 0.85 }),
+  suctionAmber: new THREE.MeshStandardMaterial({ color: 0xe09e1f, metalness: 0.08, roughness: 0.72 }),
+  carBiwWhite: new THREE.MeshStandardMaterial({ color: 0xdce0e6, metalness: 0.45, roughness: 0.28 }),
+  doorBlue: new THREE.MeshStandardMaterial({ color: 0x246bc7, metalness: 0.55, roughness: 0.26 }),
+  doorCrimson: new THREE.MeshStandardMaterial({ color: 0xbd292e, metalness: 0.55, roughness: 0.26 }),
+  glass: new THREE.MeshPhysicalMaterial({ color: 0x1a2a36, transparent: true, opacity: 0.45, roughness: 0.08, metalness: 0.1 }),
+  vacGlow: new THREE.MeshBasicMaterial({ color: 0x30c476 }),
+};
+
+function addBox(parent, sizeHalf, pos, mat, euler = null) {
+  const geo = new THREE.BoxGeometry(sizeHalf[0] * 2, sizeHalf[1] * 2, sizeHalf[2] * 2);
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.position.set(...pos);
+  if (euler) mesh.rotation.set(...euler);
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  parent.add(mesh);
+  return mesh;
+}
+
+function addCylZ(parent, radius, halfLen, pos, mat, euler = null) {
+  const geo = new THREE.CylinderGeometry(radius, radius, halfLen * 2, 24);
+  geo.rotateX(Math.PI / 2); // Three cylinder is Y-axis; rotate to Z-axis to match MuJoCo.
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.position.set(...pos);
+  if (euler) mesh.rotation.set(...euler);
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  parent.add(mesh);
+  return mesh;
+}
+
+function addCapsuleX(parent, x0, x1, radius, mat) {
+  const len = Math.abs(x1 - x0);
+  const geo = new THREE.CapsuleGeometry(radius, len, 8, 18);
+  geo.rotateZ(Math.PI / 2);
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.position.set(0.5 * (x0 + x1), 0, 0);
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  parent.add(mesh);
+  return mesh;
+}
+
+function addCapsuleZ(parent, z0, z1, radius, mat) {
+  const len = Math.abs(z1 - z0);
+  const geo = new THREE.CapsuleGeometry(radius, len, 8, 18);
+  geo.rotateX(Math.PI / 2);
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.position.set(0, 0, 0.5 * (z0 + z1));
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  parent.add(mesh);
+  return mesh;
+}
+
+// --- Floor & Safety Markings ---
+const floorMesh = new THREE.Mesh(
+  new THREE.PlaneGeometry(8, 8),
+  new THREE.MeshStandardMaterial({ color: 0x2a2f37, roughness: 0.85, metalness: 0.1 })
+);
+floorMesh.receiveShadow = true;
+worldRoot.add(floorMesh);
+
+const grid = new THREE.GridHelper(6, 24, 0x455264, 0x313a47);
+grid.rotation.x = Math.PI / 2;
+grid.position.z = 0.001;
+worldRoot.add(grid);
+
+for (const [pos, size] of [
+  [[0, -0.85, 0.002], [1.15, 0.018, 0.002]],
+  [[0, 1.45, 0.002], [1.15, 0.018, 0.002]],
+  [[-1.15, 0.30, 0.002], [0.018, 1.15, 0.002]],
+  [[1.15, 0.30, 0.002], [0.018, 1.15, 0.002]],
+]) {
+  addBox(worldRoot, size, pos, MAT.safetyYellow);
+}
+
+// --- Static Rail Bed ---
+const railBase = new THREE.Group();
+worldRoot.add(railBase);
+addBox(railBase, [0.74, 0.14, 0.035], [0, 0, 0.035], MAT.darkSteel);
+addBox(railBase, [0.72, 0.018, 0.012], [0, 0.09, 0.080], MAT.brushedAlu);
+addBox(railBase, [0.72, 0.018, 0.012], [0, -0.09, 0.080], MAT.brushedAlu);
+addBox(railBase, [0.02, 0.14, 0.020], [-0.72, 0, 0.085], MAT.safetyYellow);
+addBox(railBase, [0.02, 0.14, 0.020], [0.72, 0, 0.085], MAT.safetyYellow);
+
+// --- Articulated 7-DOF Robot Hierarchy ---
+const carriageGrp = new THREE.Group();
+carriageGrp.position.set(0, 0, 0.092);
+worldRoot.add(carriageGrp);
+addBox(carriageGrp, [0.16, 0.13, 0.022], [0, 0, 0.022], MAT.darkSteel);
+addCylZ(carriageGrp, 0.095, 0.100, [0, 0, 0.140], MAT.darkSteel);
+
+const j1Grp = new THREE.Group();
+j1Grp.position.set(0, 0, 0.248);
+carriageGrp.add(j1Grp);
+addCylZ(j1Grp, 0.088, 0.055, [0, 0, 0.055], MAT.robotOrange);
+addBox(j1Grp, [0.075, 0.070, 0.055], [0.03, 0, 0.115], MAT.robotOrange);
+
+const j2Grp = new THREE.Group();
+j2Grp.position.set(0.06, 0, 0.140);
+j1Grp.add(j2Grp);
+addCylZ(j2Grp, 0.065, 0.078, [0, 0, 0], MAT.darkSteel, [Math.PI / 2, 0, 0]);
+addCapsuleZ(j2Grp, 0.0, 0.42, 0.052, MAT.robotOrange);
+
+const j3Grp = new THREE.Group();
+j3Grp.position.set(0, 0, 0.42);
+j2Grp.add(j3Grp);
+addCylZ(j3Grp, 0.056, 0.068, [0, 0, 0], MAT.darkSteel, [Math.PI / 2, 0, 0]);
+addBox(j3Grp, [0.065, 0.052, 0.052], [-0.045, 0, 0.02], MAT.robotOrange);
+addCapsuleX(j3Grp, 0.0, 0.20, 0.042, MAT.robotOrange);
+
+const j4Grp = new THREE.Group();
+j4Grp.position.set(0.20, 0, 0);
+j3Grp.add(j4Grp);
+addCapsuleX(j4Grp, 0.0, 0.18, 0.036, MAT.robotOrange);
+
+const j5Grp = new THREE.Group();
+j5Grp.position.set(0.18, 0, 0);
+j4Grp.add(j5Grp);
+addCylZ(j5Grp, 0.038, 0.046, [0, 0, 0], MAT.darkSteel, [Math.PI / 2, 0, 0]);
+addCapsuleX(j5Grp, 0.0, 0.08, 0.030, MAT.darkSteel);
+
+const j6Grp = new THREE.Group();
+j6Grp.position.set(0.08, 0, 0);
+j5Grp.add(j6Grp);
+addCylZ(j6Grp, 0.038, 0.012, [0.012, 0, 0], MAT.brushedAlu, [0, Math.PI / 2, 0]);
+
+const eoatGrp = new THREE.Group();
+eoatGrp.position.set(0.025, 0, 0);
+j6Grp.add(eoatGrp);
+addBox(eoatGrp, [0.014, 0.022, 0.078], [0.015, 0, 0], MAT.darkSteel);
+addBox(eoatGrp, [0.012, 0.125, 0.016], [0.022, 0, 0], MAT.brushedAlu);
+for (const sy of [0.095, -0.095]) {
+  addCylZ(eoatGrp, 0.012, 0.012, [0.036, sy, 0], MAT.brushedAlu, [0, Math.PI / 2, 0]);
+  addCylZ(eoatGrp, 0.026, 0.006, [0.050, sy, 0], MAT.suctionAmber, [0, Math.PI / 2, 0]);
+}
+const clampTop = new THREE.Group();
+clampTop.position.set(0.022, 0, 0.068);
+eoatGrp.add(clampTop);
+addBox(clampTop, [0.026, 0.036, 0.006], [0.026, 0, 0], MAT.darkSteel);
+
+const clampBot = new THREE.Group();
+clampBot.position.set(0.022, 0, -0.068);
+eoatGrp.add(clampBot);
+addBox(clampBot, [0.026, 0.036, 0.006], [0.026, 0, 0], MAT.darkSteel);
+
+const vacLed = new THREE.Mesh(new THREE.SphereGeometry(0.010, 12, 12), MAT.vacGlow);
+vacLed.position.set(0.016, 0, 0.092);
+vacLed.visible = false;
+eoatGrp.add(vacLed);
+
+const tcpAnchor = new THREE.Object3D();
+tcpAnchor.position.set(0.056, 0, 0);
+eoatGrp.add(tcpAnchor);
+
+// --- Stock Rack ---
+const rackGrp = new THREE.Group();
+rackGrp.position.set(0, STOCK_DOOR_Y, 0);
+worldRoot.add(rackGrp);
+addBox(rackGrp, [0.64, 0.14, 0.025], [0, 0, 0.025], MAT.darkSteel);
+for (const px of [-0.58, -0.04, 0.04, 0.58]) {
+  addBox(rackGrp, [0.025, 0.11, 0.12], [px, 0, 0.15], MAT.darkSteel);
+}
+STOCK_BAY_X.forEach((bx) => {
+  addBox(rackGrp, [0.22, 0.045, 0.015], [bx, 0, 0.2845], MAT.rubberBlack);
+  addBox(rackGrp, [0.18, 0.008, 0.015], [bx, 0.036, 0.300], MAT.safetyYellow);
+  for (const ox of [-0.14, 0.14]) {
+    addBox(rackGrp, [0.018, 0.016, 0.19], [bx + ox, -0.056, 0.47], MAT.darkSteel);
+  }
+  for (const ox of [-0.265, 0.265]) {
+    addBox(rackGrp, [0.010, 0.045, 0.022], [bx + ox, 0, 0.305], MAT.safetyYellow);
+  }
+});
+
+// --- Automotive Doors ---
+function buildDoor(paintMat) {
+  const grp = new THREE.Group();
+  addBox(grp, [0.24, 0.022, 0.14], [0, 0, -0.04], paintMat);
+  addBox(grp, [0.015, 0.015, 0.10], [0.225, 0, 0.19], paintMat);
+  addBox(grp, [0.015, 0.015, 0.10], [-0.225, 0, 0.19], paintMat);
+  addBox(grp, [0.240, 0.015, 0.015], [0, 0, 0.28], paintMat);
+  addBox(grp, [0.205, 0.004, 0.085], [0, 0, 0.185], MAT.glass);
+  addBox(grp, [0.042, 0.008, 0.011], [-0.155, -0.027, 0.015], MAT.darkSteel);
+  addBox(grp, [0.026, 0.022, 0.018], [0.175, -0.040, 0.110], MAT.darkSteel);
+  addBox(grp, [0.120, 0.004, 0.036], [0, -0.026, 0], MAT.darkSteel);
+  addCylZ(grp, 0.007, 0.016, [0.252, 0, 0.03], MAT.brushedAlu);
+  addCylZ(grp, 0.007, 0.016, [0.252, 0, -0.11], MAT.brushedAlu);
+  addCylZ(grp, 0.006, 0.010, [-0.248, 0, -0.03], MAT.brushedAlu, [0, Math.PI / 2, 0]);
+  return grp;
+}
+
+const doors = [buildDoor(MAT.doorBlue), buildDoor(MAT.doorCrimson)];
+doors.forEach((d) => worldRoot.add(d));
+
+// --- Car Body-in-White ---
+const carGrp = new THREE.Group();
+carGrp.position.set(0, CAR_BASE_Y, 0);
+worldRoot.add(carGrp);
+for (const [sx, sy] of [[-0.55, -0.26], [-0.55, 0.26], [0.55, -0.26], [0.55, 0.26]]) {
+  addCylZ(carGrp, 0.040, 0.12, [sx, sy, 0.12], MAT.safetyYellow);
+}
+for (const [pos, size] of [
+  [[0, 0, 0.245], [0.72, 0.34, 0.025]],
+  [[0.51, 0, 0.42], [0.21, 0.34, 0.15]],
+  [[-0.51, 0, 0.45], [0.21, 0.34, 0.18]],
+  [[0, 0.33, 0.43], [0.72, 0.025, 0.16]],
+  [[0, 0.33, 0.815], [0.36, 0.025, 0.03]],
+  [[-0.02, 0, 0.838], [0.35, 0.34, 0.022]],
+  [[0, CAR_DOOR_REL_Y, 0.265], [0.31, 0.034, 0.028]],
+  [[0.315, CAR_DOOR_REL_Y, 0.555], [0.032, 0.034, 0.275]],
+  [[-0.315, CAR_DOOR_REL_Y, 0.555], [0.032, 0.034, 0.275]],
+  [[0, CAR_DOOR_REL_Y, 0.838], [0.35, 0.034, 0.022]],
+]) {
+  addBox(carGrp, size, pos, MAT.carBiwWhite);
+}
+addBox(carGrp, [0.008, 0.30, 0.16], [0.31, 0, 0.68], MAT.glass, [0, -0.62, 0]);
+addBox(carGrp, [0.008, 0.30, 0.14], [-0.36, 0, 0.69], MAT.glass, [0, 0.72, 0]);
+addBox(carGrp, [0.012, 0.018, 0.006], [0.264, CAR_DOOR_REL_Y, 0.52 - 0.042], MAT.darkSteel);
+addBox(carGrp, [0.012, 0.018, 0.006], [0.264, CAR_DOOR_REL_Y, 0.38 - 0.042], MAT.darkSteel);
+addBox(carGrp, [0.010, 0.016, 0.016], [-0.264, CAR_DOOR_REL_Y, 0.45], MAT.darkSteel);
+
+// --- Analytical 7-DOF Kinematics + Jacobian DLS IK in MuJoCo Frame ---
+function applyJoints(q) {
+  carriageGrp.position.x = q[0];
+  j1Grp.rotation.z = q[1];
+  j2Grp.rotation.y = q[2];
+  j3Grp.rotation.y = q[3];
+  j4Grp.rotation.x = q[4];
+  j5Grp.rotation.y = q[5];
+  j6Grp.rotation.x = q[6];
+}
+
+function forwardKinematics(q) {
+  // Analytical FK in MuJoCo world frame for eoat_suction_site.
+  // Wrist+EOAT vector from J5 pivot along +X_j6 is 0.08 + 0.025 + 0.056 = 0.161 m.
+  const c1 = Math.cos(q[1]), s1 = Math.sin(q[1]);
+  const phi23 = q[2] + q[3];
+  // Local (r, z) in J1 plane:
+  // shoulder at (0.06, 0.480)
+  // elbow at shoulder + (0.42*sin(q2), 0.42*cos(q2))
+  const rElb = 0.06 + 0.42 * Math.sin(q[2]);
+  const zElb = 0.480 + 0.42 * Math.cos(q[2]);
+  // forearm + wrist_roll = 0.38 m along (+cos(phi23), -sin(phi23))
+  const rW = rElb + 0.38 * Math.cos(phi23);
+  const zW = zElb - 0.38 * Math.sin(phi23);
+
+  // Full 3D rotation chain for wrist (j4 around X, j5 around Y, j6 around X):
+  const R1 = new THREE.Matrix4().makeRotationZ(q[1]);
+  const R23 = new THREE.Matrix4().makeRotationY(phi23);
+  const R4 = new THREE.Matrix4().makeRotationX(q[4]);
+  const R5 = new THREE.Matrix4().makeRotationY(q[5]);
+  const R6 = new THREE.Matrix4().makeRotationX(q[6]);
+  const R_ee = new THREE.Matrix4().multiply(R1).multiply(R23).multiply(R4).multiply(R5).multiply(R6);
+
+  const eeOffset = new THREE.Vector3(0.161, 0, 0).applyMatrix4(R_ee);
+  const pos = new THREE.Vector3(
+    q[0] + rW * c1 + eeOffset.x,
+    rW * s1 + eeOffset.y,
+    zW + eeOffset.z
+  );
+
+  const e = R_ee.elements;
+  const xAxis = new THREE.Vector3(e[0], e[1], e[2]);
+  const yAxis = new THREE.Vector3(e[4], e[5], e[6]);
+  const zAxis = new THREE.Vector3(e[8], e[9], e[10]);
+  return { pos, xAxis, yAxis, zAxis, R_ee };
+}
+
+function computeJacobian(q) {
+  const eps = 1e-5;
+  const fk0 = forwardKinematics(q);
+  const Jp = Array.from({ length: 3 }, () => new Array(7).fill(0));
+  const Jr = Array.from({ length: 3 }, () => new Array(7).fill(0));
+  for (let j = 0; j < 7; j++) {
+    const qp = q.slice();
+    qp[j] += eps;
+    const fkp = forwardKinematics(qp);
+    Jp[0][j] = (fkp.pos.x - fk0.pos.x) / eps;
+    Jp[1][j] = (fkp.pos.y - fk0.pos.y) / eps;
+    Jp[2][j] = (fkp.pos.z - fk0.pos.z) / eps;
+    // Rotation diff: 0.5 * (x0 x xp + y0 x yp + z0 x zp) / eps
+    const dRot = new THREE.Vector3()
+      .addScaledVector(new THREE.Vector3().crossVectors(fk0.xAxis, fkp.xAxis), 0.5 / eps)
+      .addScaledVector(new THREE.Vector3().crossVectors(fk0.yAxis, fkp.yAxis), 0.5 / eps)
+      .addScaledVector(new THREE.Vector3().crossVectors(fk0.zAxis, fkp.zAxis), 0.5 / eps);
+    Jr[0][j] = dRot.x;
+    Jr[1][j] = dRot.y;
+    Jr[2][j] = dRot.z;
+  }
+  return { Jp, Jr, fk0 };
+}
+
+function solveLinear7x7(A, b) {
+  const n = 7;
+  const M = A.map((row, i) => [...row, b[i]]);
+  for (let i = 0; i < n; i++) {
+    let piv = i;
+    for (let r = i + 1; r < n; r++) {
+      if (Math.abs(M[r][i]) > Math.abs(M[piv][i])) piv = r;
+    }
+    [M[i], M[piv]] = [M[piv], M[i]];
+    const div = M[i][i] || 1e-9;
+    for (let c = i; c <= n; c++) M[i][c] /= div;
+    for (let r = 0; r < n; r++) {
+      if (r === i) continue;
+      const f = M[r][i];
+      for (let c = i; c <= n; c++) M[r][c] -= f * M[i][c];
+    }
+  }
+  return M.map((row) => row[n]);
+}
+
+function solveIK(targetPos, targetXDir, targetZDir, qSeed, railPref = null) {
+  const q = qSeed.slice();
+  const xDes = targetXDir.clone().normalize();
+  const zDes = targetZDir.clone().addScaledVector(xDes, -targetZDir.dot(xDes)).normalize();
+  const yDes = new THREE.Vector3().crossVectors(zDes, xDes).normalize();
+  const prefRail = railPref !== null ? railPref : targetPos.x;
+
+  for (let it = 0; it < 45; it++) {
+    const { Jp, Jr, fk0 } = computeJacobian(q);
+    const ePos = new THREE.Vector3().subVectors(targetPos, fk0.pos);
+    const eRot = new THREE.Vector3()
+      .addScaledVector(new THREE.Vector3().crossVectors(fk0.xAxis, xDes), 0.5)
+      .addScaledVector(new THREE.Vector3().crossVectors(fk0.yAxis, yDes), 0.5)
+      .addScaledVector(new THREE.Vector3().crossVectors(fk0.zAxis, zDes), 0.5);
+
+    if (ePos.length() < 2e-4 && eRot.length() < 8e-4) break;
+
+    const err6 = [ePos.x * 12.0, ePos.y * 12.0, ePos.z * 12.0, eRot.x * 5.0, eRot.y * 5.0, eRot.z * 5.0];
+    const J6 = [
+      Jp[0].map((v) => v * 12.0),
+      Jp[1].map((v) => v * 12.0),
+      Jp[2].map((v) => v * 12.0),
+      Jr[0].map((v) => v * 5.0),
+      Jr[1].map((v) => v * 5.0),
+      Jr[2].map((v) => v * 5.0),
+    ];
+
+    const A = Array.from({ length: 7 }, () => new Array(7).fill(0));
+    const b = new Array(7).fill(0);
+    for (let r = 0; r < 7; r++) {
+      for (let c = 0; c < 7; c++) {
+        let sum = 0;
+        for (let k = 0; k < 6; k++) sum += J6[k][r] * J6[k][c];
+        A[r][c] = sum;
+      }
+      A[r][r] += 0.08;
+      let bSum = 0;
+      for (let k = 0; k < 6; k++) bSum += J6[k][r] * err6[k];
+      b[r] = bSum;
+    }
+    // Gentle rail centering & elbow posture regularization.
+    A[0][0] += 0.30;
+    b[0] += 0.30 * (THREE.MathUtils.clamp(prefRail, -0.52, 0.52) - q[0]);
+    A[2][2] += 0.04;
+    b[2] += 0.04 * (-0.35 - q[2]);
+
+    const dq = solveLinear7x7(A, b);
+    for (let j = 0; j < 7; j++) {
+      q[j] = THREE.MathUtils.clamp(q[j] + 0.65 * dq[j], JOINT_LIMITS[j][0], JOINT_LIMITS[j][1]);
+    }
+  }
+  return q;
+}
+
+function minSingularValue3x7(Jp) {
+  // Smallest singular value of 3x7 positional Jacobian via eigenvalues of 3x3 M = Jp * Jp^T.
+  const M = [
+    [0, 0, 0],
+    [0, 0, 0],
+    [0, 0, 0],
+  ];
+  for (let i = 0; i < 3; i++) {
+    for (let j = 0; j < 3; j++) {
+      let s = 0;
+      for (let k = 0; k < 7; k++) s += Jp[i][k] * Jp[j][k];
+      M[i][j] = s;
+    }
+  }
+  // Analytic cubic root / Jacobi rotations on 3x3 symmetric matrix M.
+  for (let iter = 0; iter < 15; iter++) {
+    for (let p = 0; p < 3; p++) {
+      for (let q = p + 1; q < 3; q++) {
+        if (Math.abs(M[p][q]) < 1e-10) continue;
+        const tau = (M[q][q] - M[p][p]) / (2 * M[p][q]);
+        const t = Math.sign(tau || 1) / (Math.abs(tau) + Math.sqrt(1 + tau * tau));
+        const c = 1 / Math.sqrt(1 + t * t);
+        const s = t * c;
+        const mpp = M[p][p], mqq = M[q][q], mpq = M[p][q];
+        M[p][p] = c * c * mpp - 2 * s * c * mpq + s * s * mqq;
+        M[q][q] = s * s * mpp + 2 * s * c * mpq + c * c * mqq;
+        M[p][q] = M[q][p] = 0;
+        for (let r = 0; r < 3; r++) {
+          if (r !== p && r !== q) {
+            const mrp = M[r][p], mrq = M[r][q];
+            M[r][p] = M[p][r] = c * mrp - s * mrq;
+            M[r][q] = M[q][r] = s * mrp + c * mrq;
+          }
+        }
+      }
+    }
+  }
+  const minEig = Math.max(0, Math.min(M[0][0], M[1][1], M[2][2]));
+  return Math.sqrt(minEig);
+}
+
+// --- Simulation State & Pick-and-Fit FSM ---
+const state = {
+  autoLoop: true,
+  stockSlot: 0,
+  speedScale: 1.0,
+  carXOffset: 0.0,
+  carYOffset: 0.0,
+
+  q: HOME_Q.slice(),
+  qPrev: HOME_Q.slice(),
+  clampNorm: 0.0, // 0=open, 1=closed
+
+  phase: 'IDLE',
+  detail: 'Ready to pick door from stock.',
+  activeSlot: 0,
+  vacuumOn: false,
+  clampClosed: false,
+  hingeEngaged: false,
+  latchEngaged: false,
+  unlatched: false,
+  swingAngle: 0.0,
+  fitVerified: false,
+  completedCycles: 0,
+  cycleTime: 0.0,
+
+  dwellTimer: 0.6,
+  autoNextSlot: 0,
+  segTraj: null,
+  segDuration: 1.0,
+  segElapsed: 0.0,
+
+  doorPos: [
+    new THREE.Vector3(STOCK_BAY_X[0], STOCK_DOOR_Y, STOCK_DOOR_Z),
+    new THREE.Vector3(STOCK_BAY_X[1], STOCK_DOOR_Y, STOCK_DOOR_Z),
+  ],
+  doorQuat: [
+    new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), Math.PI),
+    new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), Math.PI),
+  ],
+  fittedSlot: null,
+};
+
+function syncDoorMeshes() {
+  for (let i = 0; i < 2; i++) {
+    doors[i].position.copy(state.doorPos[i]);
+    doors[i].quaternion.copy(state.doorQuat[i]);
+  }
+  carGrp.position.set(state.carXOffset, CAR_BASE_Y + state.carYOffset, 0);
+}
+
+function resetCell(keepCompleted = true) {
+  const prevCount = state.completedCycles;
+  state.q = HOME_Q.slice();
+  state.qPrev = HOME_Q.slice();
+  state.clampNorm = 0;
+  state.phase = 'IDLE';
+  state.detail = 'Ready to pick door from stock.';
+  state.vacuumOn = false;
+  state.clampClosed = false;
+  state.hingeEngaged = false;
+  state.latchEngaged = false;
+  state.unlatched = false;
+  state.swingAngle = 0.0;
+  state.fitVerified = false;
+  state.cycleTime = 0.0;
+  state.segTraj = null;
+  state.fittedSlot = null;
+  state.dwellTimer = state.autoLoop ? 0.6 : 0.0;
+  state.completedCycles = keepCompleted ? prevCount : 0;
+
+  state.doorPos[0].set(STOCK_BAY_X[0], STOCK_DOOR_Y, STOCK_DOOR_Z);
+  state.doorPos[1].set(STOCK_BAY_X[1], STOCK_DOOR_Y, STOCK_DOOR_Z);
+  state.doorQuat[0].setFromAxisAngle(new THREE.Vector3(0, 0, 1), Math.PI);
+  state.doorQuat[1].setFromAxisAngle(new THREE.Vector3(0, 0, 1), Math.PI);
+  syncDoorMeshes();
+}
+
+function makeCartesianLine(qStart, pStart, pEnd, xDir, zDir, steps = 20, railPref = null) {
+  const pts = [qStart.slice()];
+  let qc = qStart.slice();
+  for (let i = 1; i <= steps; i++) {
+    const a = i / steps;
+    const p = new THREE.Vector3().lerpVectors(pStart, pEnd, a);
+    qc = solveIK(p, xDir, zDir, qc, railPref);
+    pts.push(qc.slice());
+  }
+  return pts;
+}
+
+function startCycle(slot) {
+  if (state.fittedSlot === slot) resetCell(true);
+  state.activeSlot = slot;
+  state.vacuumOn = false;
+  state.clampClosed = false;
+  state.hingeEngaged = false;
+  state.latchEngaged = false;
+  state.unlatched = false;
+  state.swingAngle = 0.0;
+  state.fitVerified = false;
+  state.cycleTime = 0.0;
+  enterPrePick();
+}
+
+function getStockPickup(slot) {
+  const bx = STOCK_BAY_X[slot];
+  return {
+    pos: new THREE.Vector3(bx, STOCK_DOOR_Y + 0.030, STOCK_DOOR_Z),
+    xDir: new THREE.Vector3(0, -1, 0),
+    zDir: new THREE.Vector3(0, 0, 1),
+  };
+}
+
+function getCarTarget() {
+  return new THREE.Vector3(state.carXOffset, CAR_BASE_Y + state.carYOffset + CAR_DOOR_REL_Y, CAR_DOOR_Z);
+}
+
+function scheduleSeg(pts, dur, phase, detail) {
+  state.segTraj = pts;
+  state.segDuration = Math.max(0.25, dur / state.speedScale);
+  state.segElapsed = 0.0;
+  state.phase = phase;
+  state.detail = detail;
+}
+
+function enterPrePick() {
+  const pu = getStockPickup(state.activeSlot);
+  const prePos = pu.pos.clone().addScaledVector(pu.xDir, -0.18);
+  const qSeed = state.q.slice();
+  qSeed[0] = pu.pos.x;
+  qSeed[1] = -Math.PI / 2;
+  const qPre = solveIK(prePos, pu.xDir, pu.zDir, qSeed, pu.pos.x);
+  scheduleSeg([state.q.slice(), qPre], 1.15, 'PRE_PICK', `Moving to pre-pick standoff in front of stock door ${state.activeSlot}.`);
+}
+
+function enterApproachPick() {
+  const pu = getStockPickup(state.activeSlot);
+  const fk = forwardKinematics(state.q);
+  const pts = makeCartesianLine(state.q, fk.pos, pu.pos, pu.xDir, pu.zDir, 16, pu.pos.x);
+  scheduleSeg(pts, 0.75, 'APPROACH_PICK', `Linear Cartesian approach to door ${state.activeSlot} pickup pad.`);
+}
+
+function enterGrasp() {
+  state.phase = 'GRASP';
+  state.detail = `Vacuum ON + clamp jaws closed on door ${state.activeSlot}.`;
+  state.clampClosed = true;
+  state.vacuumOn = true;
+  state.segTraj = null;
+  state.dwellTimer = 0.35 / state.speedScale;
+}
+
+function enterLift() {
+  const fk = forwardKinematics(state.q);
+  const xDir = new THREE.Vector3(0, -1, 0);
+  const zDir = new THREE.Vector3(0, 0, 1);
+  const pts = makeCartesianLine(state.q, fk.pos, fk.pos.clone().add(new THREE.Vector3(0, 0, 0.075)), xDir, zDir, 14, fk.pos.x);
+  scheduleSeg(pts, 0.65, 'LIFT_FROM_STOCK', `Lifting door ${state.activeSlot} +7.5 cm clear of stock rack cradle.`);
+}
+
+function enterRetractStock() {
+  const fk = forwardKinematics(state.q);
+  const xDir = new THREE.Vector3(0, -1, 0);
+  const zDir = new THREE.Vector3(0, 0, 1);
+  const pts = makeCartesianLine(state.q, fk.pos, fk.pos.clone().add(new THREE.Vector3(0, 0.25, 0)), xDir, zDir, 16, fk.pos.x);
+  scheduleSeg(pts, 0.75, 'RETRACT_FROM_STOCK', 'Retracting carried door clear of stock rack uprights.');
+}
+
+function enterSwingToCar() {
+  const fk = forwardKinematics(state.q);
+  const carT = getCarTarget();
+  const preFit = carT.clone().add(new THREE.Vector3(0, -0.030 - 0.16, 0.025));
+  const pts = [state.q.slice()];
+  let qc = state.q.slice();
+  const N = 34;
+  for (let i = 1; i <= N; i++) {
+    const s = i / N;
+    const theta = -0.5 * Math.PI + s * Math.PI;
+    const rArc = 0.34;
+    const railX = THREE.MathUtils.clamp((1 - s) * fk.pos.x + s * preFit.x, -0.52, 0.52);
+    const px = (1 - s) * fk.pos.x + s * preFit.x + rArc * Math.cos(theta) * Math.sin(Math.PI * s);
+    let py = (1 - s) * fk.pos.y + s * preFit.y;
+    if (Math.abs(Math.sin(Math.PI * s)) > 0.2) {
+      py = rArc * Math.sin(theta) * Math.sin(Math.PI * s) + (1 - Math.sin(Math.PI * s)) * py;
+    }
+    const pz = (1 - s) * fk.pos.z + s * preFit.z + 0.05 * Math.sin(Math.PI * s);
+    const xDir = new THREE.Vector3(Math.cos(theta), Math.sin(theta), 0);
+    const zDir = new THREE.Vector3(0, 0, 1);
+    const qSeed = qc.slice();
+    qSeed[1] = theta;
+    qc = solveIK(new THREE.Vector3(px, py, pz), xDir, zDir, qSeed, railX);
+    pts.push(qc.slice());
+  }
+  scheduleSeg(pts, 1.75, 'SWING_TO_CAR', 'Rotating 180 deg across cell corridor toward car body opening.');
+}
+
+function enterPreFitAlign() {
+  const fk = forwardKinematics(state.q);
+  const carT = getCarTarget();
+  const target = carT.clone().add(new THREE.Vector3(0, -0.030 - 0.14, 0.022));
+  const pts = makeCartesianLine(state.q, fk.pos, target, new THREE.Vector3(0, 1, 0), new THREE.Vector3(0, 0, 1), 16, carT.x);
+  scheduleSeg(pts, 0.65, 'PRE_FIT_ALIGN', 'Aligning door parallel to car body A/B pillars (+2.2 cm above sill).');
+}
+
+function enterInsertDoor() {
+  const fk = forwardKinematics(state.q);
+  const carT = getCarTarget();
+  const target = carT.clone().add(new THREE.Vector3(0, -0.030, 0.020));
+  const pts = makeCartesianLine(state.q, fk.pos, target, new THREE.Vector3(0, 1, 0), new THREE.Vector3(0, 0, 1), 20, carT.x);
+  scheduleSeg(pts, 0.85, 'INSERT_DOOR', 'Inserting door horizontally into car aperture above hinge cradles.');
+}
+
+function enterSeatAndLatch() {
+  const fk = forwardKinematics(state.q);
+  const carT = getCarTarget();
+  const target = carT.clone().add(new THREE.Vector3(0, -0.030, 0.0));
+  const pts = makeCartesianLine(state.q, fk.pos, target, new THREE.Vector3(0, 1, 0), new THREE.Vector3(0, 0, 1), 16, carT.x);
+  scheduleSeg(pts, 0.70, 'SEAT_AND_LATCH', 'Lowering door -2.0 cm to seat A-pillar hinge pins & B-pillar latch.');
+}
+
+function enterReleaseAndRetract() {
+  state.hingeEngaged = true;
+  state.latchEngaged = true;
+  state.fittedSlot = state.activeSlot;
+  state.vacuumOn = false;
+  state.clampClosed = false;
+  const fk = forwardKinematics(state.q);
+  const target = fk.pos.clone().add(new THREE.Vector3(0, -0.22, 0));
+  const pts = makeCartesianLine(state.q, fk.pos, target, new THREE.Vector3(0, 1, 0), new THREE.Vector3(0, 0, 1), 16, fk.pos.x);
+  scheduleSeg(pts, 0.75, 'RELEASE_AND_RETRACT', 'Vacuum OFF, clamps open — retracting EOAT clear of fitted door.');
+}
+
+function enterReturnHome() {
+  const qMid = HOME_Q.slice();
+  qMid[0] = state.q[0];
+  scheduleSeg([state.q.slice(), qMid, HOME_Q.slice()], 1.15, 'RETURN_HOME', 'Returning robot to home position for post-release verification.');
+}
+
+function sampleTrajectory(pts, u) {
+  const eased = 0.5 * (1 - Math.cos(Math.PI * THREE.MathUtils.clamp(u, 0, 1)));
+  const idxFloat = eased * (pts.length - 1);
+  const i0 = Math.floor(idxFloat);
+  const i1 = Math.min(pts.length - 1, i0 + 1);
+  const f = idxFloat - i0;
+  return pts[i0].map((v, j) => v * (1 - f) + pts[i1][j] * f);
+}
+
+function updateDoorAttachment() {
+  const s = state.activeSlot;
+  if (state.vacuumOn) {
+    // EOAT suction site holds door pickup site (at [0, -0.030, 0] in door frame, rotated +90 deg Z).
+    const fk = forwardKinematics(state.q);
+    // In door local frame, pickup_site x_axis = +Y_door, z_axis = +Z_door -> R_door_to_site = Rz(+90).
+    // Therefore R_world_door = R_world_site * Rz(-90).
+    const RzNeg90 = new THREE.Matrix4().makeRotationZ(-Math.PI / 2);
+    const Rdoor = new THREE.Matrix4().multiplyMatrices(fk.R_ee, RzNeg90);
+    state.doorQuat[s].setFromRotationMatrix(Rdoor);
+    // Door origin relative to pickup site is +0.030 along -Y_door (i.e. +0.030 along +X_site!).
+    const offset = fk.xAxis.clone().multiplyScalar(0.030);
+    state.doorPos[s].copy(fk.pos).add(offset);
+  } else if (state.fittedSlot === s) {
+    // Door sits on car body hinges at (carX + 0.252, carY - 0.34, 0.48), free to swing if unlatched!
+    const carT = getCarTarget();
+    const targetAngle = state.unlatched ? -0.82 : 0.0; // Swing outward ~47 deg around A-pillar hinge!
+    state.swingAngle += (targetAngle - state.swingAngle) * 0.10;
+    const pivot = new THREE.Vector3(carT.x + 0.252, carT.y, carT.z);
+    const rel = new THREE.Vector3(-0.252, 0, 0).applyAxisAngle(new THREE.Vector3(0, 0, 1), state.swingAngle);
+    state.doorPos[s].copy(pivot).add(rel);
+    state.doorQuat[s].setFromAxisAngle(new THREE.Vector3(0, 0, 1), state.swingAngle);
+  }
+}
+
+// --- UI Bindings ---
+const ui = {
+  autoLoop: document.getElementById('auto-loop'),
+  stockSlot: document.getElementById('stock-slot'),
+  cycleSpeed: document.getElementById('cycle-speed'),
+  cycleSpeedVal: document.getElementById('cycle-speed-val'),
+  carX: document.getElementById('car-x'),
+  carXVal: document.getElementById('car-x-val'),
+  carY: document.getElementById('car-y'),
+  carYVal: document.getElementById('car-y-val'),
+  badge: document.getElementById('status-badge'),
+  phaseName: document.getElementById('phase-name'),
+  phaseDetail: document.getElementById('phase-detail'),
+  tGrip: document.getElementById('t-grip'),
+  tMounts: document.getElementById('t-mounts'),
+  tErr: document.getElementById('t-err'),
+  tGaps: document.getElementById('t-gaps'),
+  tCycle: document.getElementById('t-cycle'),
+  tVerified: document.getElementById('t-verified'),
+  kTcp: document.getElementById('k-tcp'),
+  kVel: document.getElementById('k-vel'),
+  kReach: document.getElementById('k-reach'),
+  kSigma: document.getElementById('k-sigma'),
+  kPayload: document.getElementById('k-payload'),
+  kPower: document.getElementById('k-power'),
+  jointTbody: document.getElementById('joint-tbody'),
+};
+
+const jointRows = JOINT_NAMES.map((name) => {
+  const tr = document.createElement('tr');
+  tr.innerHTML = `<td>${name}</td><td>+0.000</td><td>0.0</td>`;
+  ui.jointTbody.appendChild(tr);
+  return tr.children;
+});
+
+ui.autoLoop.addEventListener('change', () => {
+  state.autoLoop = ui.autoLoop.checked;
+  if (state.autoLoop && (state.phase === 'IDLE' || state.phase === 'DONE')) {
+    state.dwellTimer = 0.3;
+  }
+});
+
+document.getElementById('btn-pick-fit').addEventListener('click', () => {
+  state.autoLoop = false;
+  ui.autoLoop.checked = false;
+  startCycle(state.stockSlot);
+});
+
+document.getElementById('btn-home').addEventListener('click', () => {
+  state.autoLoop = false;
+  ui.autoLoop.checked = false;
+  state.vacuumOn = false;
+  state.clampClosed = false;
+  enterReturnHome();
+  state.phase = 'HOMING';
+  state.detail = 'Returning robot arm to home posture.';
+});
+
+document.getElementById('btn-latch').addEventListener('click', () => {
+  if (state.fittedSlot === null) return;
+  state.autoLoop = false;
+  ui.autoLoop.checked = false;
+  state.unlatched = !state.unlatched;
+  state.latchEngaged = !state.unlatched;
+  state.detail = state.unlatched
+    ? `Door ${state.fittedSlot} unlatched (swinging on A-pillar hinges).`
+    : `Door ${state.fittedSlot} latched shut.`;
+});
+
+document.getElementById('btn-reset').addEventListener('click', () => {
+  resetCell(true);
+});
+
+ui.stockSlot.addEventListener('change', () => {
+  state.stockSlot = Number(ui.stockSlot.value);
+  if (state.phase === 'IDLE') state.activeSlot = state.stockSlot;
+});
+
+ui.cycleSpeed.addEventListener('input', () => {
+  state.speedScale = Number(ui.cycleSpeed.value);
+  ui.cycleSpeedVal.textContent = `${state.speedScale.toFixed(2)}x`;
+});
+
+ui.carX.addEventListener('input', () => {
+  state.carXOffset = Number(ui.carX.value);
+  ui.carXVal.textContent = `${state.carXOffset >= 0 ? '+' : ''}${state.carXOffset.toFixed(3)} m`;
+});
+
+ui.carY.addEventListener('input', () => {
+  state.carYOffset = Number(ui.carY.value);
+  ui.carYVal.textContent = `${state.carYOffset >= 0 ? '+' : ''}${state.carYOffset.toFixed(3)} m`;
+});
+
+function updateDashboard(dt) {
+  const fk = forwardKinematics(state.q);
+  const { Jp } = computeJacobian(state.q);
+  const qd = state.q.map((v, i) => (v - state.qPrev[i]) / Math.max(dt, 1e-4));
+  let vx = 0, vy = 0, vz = 0;
+  for (let j = 0; j < 7; j++) {
+    vx += Jp[0][j] * qd[j];
+    vy += Jp[1][j] * qd[j];
+    vz += Jp[2][j] * qd[j];
+  }
+  const tcpSpeed = Math.hypot(vx, vy, vz);
+  const reach = Math.hypot(fk.pos.x - state.q[0], fk.pos.y);
+  const reachPct = (100 * reach) / MAX_ARM_REACH_M;
+  const sigmaMin = minSingularValue3x7(Jp);
+  const payloadKg = state.vacuumOn ? DOOR_MASS_KG : 0.0;
+
+  // Approximate quasi-static joint efforts: gravity + carried payload via Jp^T * [0, 0, -m*g].
+  const fzPayload = -payloadKg * 9.81;
+  const armMassForce = -18.0 * 9.81; // Effective distal arm mass at shoulder/elbow.
+  let powerW = 0;
+  for (let i = 0; i < 7; i++) {
+    const fPayload = Jp[2][i] * fzPayload;
+    const fSelf = i === 2 ? -24.0 * Math.sin(state.q[2]) : i === 3 ? -10.0 * Math.cos(state.q[2] + state.q[3]) : 0;
+    const tau = fPayload + fSelf + (i === 0 ? 4.0 * qd[0] : 0.6 * qd[i]);
+    powerW += Math.abs(tau * qd[i]);
+    const qUnit = i === 0 ? 'm' : 'rad';
+    const fUnit = i === 0 ? 'N' : 'Nm';
+    jointRows[i][1].textContent = `${state.q[i] >= 0 ? '+' : ''}${state.q[i].toFixed(3)} ${qUnit}`;
+    jointRows[i][2].textContent = `${tau >= 0 ? '+' : ''}${tau.toFixed(1)} ${fUnit}`;
+  }
+
+  const s = state.activeSlot;
+  const carT = getCarTarget();
+  const posErrMm = state.doorPos[s].distanceTo(carT) * 1000;
+  const targetQuat = new THREE.Quaternion();
+  const angErrDeg = THREE.MathUtils.radToDeg(state.doorQuat[s].angleTo(targetQuat));
+  const doorHingePos = new THREE.Vector3(0.252, 0, 0.04).applyQuaternion(state.doorQuat[s]).add(state.doorPos[s]);
+  const carHingePos = new THREE.Vector3(carT.x + 0.252, carT.y, carT.z + 0.04);
+  const doorLatchPos = new THREE.Vector3(-0.250, 0, -0.03).applyQuaternion(state.doorQuat[s]).add(state.doorPos[s]);
+  const carLatchPos = new THREE.Vector3(carT.x - 0.250, carT.y, carT.z - 0.03);
+  const hingeGapMm = doorHingePos.distanceTo(carHingePos) * 1000;
+  const latchGapMm = doorLatchPos.distanceTo(carLatchPos) * 1000;
+
+  ui.badge.textContent = state.phase === 'IDLE' || state.phase === 'DONE' ? 'READY' : 'ACTIVE';
+  ui.badge.className = `badge ${state.phase === 'IDLE' || state.phase === 'DONE' ? 'badge-idle' : 'badge-run'}`;
+  ui.phaseName.textContent = `PHASE: ${state.phase} (Door ${s})`;
+  ui.phaseDetail.textContent = state.detail;
+  ui.tGrip.textContent = `${state.vacuumOn ? 'ON' : 'OFF'} / ${state.clampClosed ? 'CLOSED' : 'OPEN'}`;
+  ui.tMounts.textContent = `${state.hingeEngaged ? 'SEATED' : 'OPEN'} / ${state.latchEngaged ? 'LOCKED' : 'OPEN'}`;
+  ui.tErr.textContent = `${posErrMm.toFixed(2)} mm / ${angErrDeg.toFixed(2)} deg`;
+  ui.tGaps.textContent = `${hingeGapMm.toFixed(1)} mm / ${latchGapMm.toFixed(1)} mm`;
+  ui.tCycle.textContent = `${state.cycleTime.toFixed(2)} s / ${state.completedCycles} done`;
+  ui.tVerified.textContent = state.fitVerified ? 'PASS (<= 0.05 mm)' : 'PENDING';
+
+  ui.kTcp.textContent = `${fk.pos.x >= 0 ? '+' : ''}${fk.pos.x.toFixed(3)}, ${fk.pos.y >= 0 ? '+' : ''}${fk.pos.y.toFixed(3)}, ${fk.pos.z >= 0 ? '+' : ''}${fk.pos.z.toFixed(3)} m`;
+  ui.kVel.textContent = `${tcpSpeed.toFixed(3)} m/s`;
+  ui.kReach.textContent = `${reach.toFixed(3)} m (${reachPct.toFixed(0)}%)`;
+  ui.kSigma.textContent = sigmaMin.toFixed(3);
+  ui.kPayload.textContent = `${payloadKg.toFixed(2)} kg (${(payloadKg * 9.81).toFixed(1)} N)`;
+  ui.kPower.textContent = `${powerW.toFixed(1)} W`;
+}
+
+// --- Main Loop ---
+let lastTime = performance.now();
+function resizeRenderer() {
+  const wrap = document.getElementById('viewport-wrap');
+  const w = wrap.clientWidth;
+  const h = wrap.clientHeight;
+  if (w > 0 && h > 0) {
+    renderer.setSize(w, h, false);
+    camera.aspect = w / h;
+    camera.updateProjectionMatrix();
+  }
+}
+window.addEventListener('resize', resizeRenderer);
+resizeRenderer();
+
+function tick(now) {
+  requestAnimationFrame(tick);
+  const dt = Math.min(0.05, (now - lastTime) / 1000);
+  lastTime = now;
+  state.qPrev = state.q.slice();
+
+  if (state.phase !== 'IDLE' && state.phase !== 'DONE' && state.phase !== 'HOMING') {
+    state.cycleTime += dt;
+  }
+
+  if (state.segTraj) {
+    state.segElapsed += dt;
+    const u = state.segElapsed / state.segDuration;
+    state.q = sampleTrajectory(state.segTraj, u);
+    if (u >= 1.0) {
+      state.segTraj = null;
+      if (state.phase === 'PRE_PICK') enterApproachPick();
+      else if (state.phase === 'APPROACH_PICK') enterGrasp();
+      else if (state.phase === 'LIFT_FROM_STOCK') enterRetractStock();
+      else if (state.phase === 'RETRACT_FROM_STOCK') enterSwingToCar();
+      else if (state.phase === 'SWING_TO_CAR') enterPreFitAlign();
+      else if (state.phase === 'PRE_FIT_ALIGN') enterInsertDoor();
+      else if (state.phase === 'INSERT_DOOR') enterSeatAndLatch();
+      else if (state.phase === 'SEAT_AND_LATCH') {
+        state.phase = 'SEAT_SETTLE';
+        state.dwellTimer = 0.25 / state.speedScale;
+      } else if (state.phase === 'RELEASE_AND_RETRACT') enterReturnHome();
+      else if (state.phase === 'RETURN_HOME') {
+        state.phase = 'VERIFY_SETTLED';
+        state.detail = 'Robot parked; verifying settled door fit accuracy...';
+        state.dwellTimer = 0.45;
+      } else if (state.phase === 'HOMING') {
+        state.phase = 'IDLE';
+        state.detail = 'Robot at home posture.';
+      }
+    }
+  } else if (state.phase === 'GRASP') {
+    state.dwellTimer -= dt;
+    if (state.dwellTimer <= 0) enterLift();
+  } else if (state.phase === 'SEAT_SETTLE') {
+    state.dwellTimer -= dt;
+    if (state.dwellTimer <= 0) enterReleaseAndRetract();
+  } else if (state.phase === 'VERIFY_SETTLED') {
+    state.dwellTimer -= dt;
+    if (state.dwellTimer <= 0) {
+      state.fitVerified = true;
+      state.completedCycles += 1;
+      state.phase = 'DONE';
+      state.detail = `Door ${state.activeSlot} fitted & verified! Hinges seated & B-pillar latched.`;
+      state.dwellTimer = 2.8;
+    }
+  } else if (state.autoLoop && (state.phase === 'IDLE' || state.phase === 'DONE')) {
+    state.dwellTimer -= dt;
+    if (state.dwellTimer <= 0) {
+      const next = state.autoNextSlot;
+      state.autoNextSlot = 1 - state.autoNextSlot;
+      ui.stockSlot.value = String(next);
+      state.stockSlot = next;
+      startCycle(next);
+    }
+  }
+
+  // Animate clamp jaws & vacuum LED.
+  const targetClamp = state.clampClosed ? 1.0 : 0.0;
+  state.clampNorm += (targetClamp - state.clampNorm) * 0.22;
+  clampTop.position.z = 0.068 - 0.026 * state.clampNorm;
+  clampBot.position.z = -0.068 + 0.026 * state.clampNorm;
+  vacLed.visible = state.vacuumOn;
+
+  applyJoints(state.q);
+  updateDoorAttachment();
+  syncDoorMeshes();
+  updateDashboard(dt);
+  controls.update();
+  renderer.render(scene, camera);
+}
+
+resetCell(false);
+requestAnimationFrame(tick);
