@@ -17,9 +17,14 @@ const CONVEYOR_DECK_Z = 0.320; // Top of belt surface (doors sit on this)
 // Door mesh bottom is ~0.18 m below its origin (panel center at local z=-0.04, half-height 0.14).
 const DOOR_ORIGIN_ABOVE_SOLE = 0.22; // Clearance so soles sit on the deck, not through it
 const CONVEYOR_DOOR_Z = CONVEYOR_DECK_Z + DOOR_ORIGIN_ABOVE_SOLE;
-const CONVEYOR_SPAWN_X = [-2.05, -2.55]; // Far upstream so ride + WAIT_CONVEYOR stay visible
+const CONVEYOR_SPAWN_X = [-2.20, -1.45]; // Bay 1 spawns ahead of Bay 0 so it clears -0.34 before Bay 0 stops
+const CONVEYOR_UPSTREAM_SPAWN_X = -2.20;
+const CONVEYOR_MIN_DOOR_GAP = 0.64; // > 0.50 m door envelope (with hinge/latch pins) so doors never overlap
+const CONVEYOR_EXIT_X = 1.18;
 const CONVEYOR_PICK_TOL = 0.030;
 const CONVEYOR_DEFAULT_SPEED = 0.28;
+const BELT_LENGTH_M = 3.72;
+const BELT_UV_REPEAT_X = 4;
 const CAR_LINE_DEPART_X = 3.15; // Far enough that departure reads as leave-station, not a snap reset
 const CAR_LINE_ARRIVE_X = -3.15;
 const LINE_FEED_PHASES = new Set(['DEPART_CAR', 'CLEAR_STATION', 'ARRIVE_BIW']);
@@ -299,14 +304,14 @@ function makeScrollingBeltTexture() {
   // Soft center seam + faint transverse hash marks (flat paint; UV-scrolled for motion).
   ctx.fillStyle = 'rgba(0,0,0,0.35)';
   ctx.fillRect(0, 30, 512, 4);
-  ctx.fillStyle = 'rgba(255,255,255,0.04)';
+  ctx.fillStyle = 'rgba(255,255,255,0.10)';
   for (let i = 0; i < 16; i++) {
     ctx.fillRect(i * 32 + 10, 8, 2, 48);
   }
   const tex = new THREE.CanvasTexture(c);
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(4, 1);
+  tex.repeat.set(BELT_UV_REPEAT_X, 1);
   tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
 }
@@ -425,6 +430,7 @@ for (let lane = 0; lane < 2; lane++) {
       quat: new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), Math.PI),
       heldAtWindow: false,
       ready: false,
+      clearing: false,
     });
   }
 }
@@ -446,6 +452,7 @@ function releaseDoorToPool(door) {
   door.status = 'free';
   door.heldAtWindow = false;
   door.ready = false;
+  door.clearing = false;
   door.mesh.visible = false;
 }
 // Legacy alias: lane-primary mesh accessors used by rack mode / telemetry mirrors.
@@ -795,6 +802,7 @@ function placeDoorOnRack(slot) {
   door.status = 'rack';
   door.heldAtWindow = false;
   door.ready = true;
+  door.clearing = false;
   door.pos.set(STOCK_BAY_X[slot], STOCK_DOOR_Y, STOCK_DOOR_Z);
   door.quat.setFromAxisAngle(new THREE.Vector3(0, 0, 1), Math.PI);
   door.mesh.visible = true;
@@ -807,17 +815,36 @@ function placeDoorOnRack(slot) {
   doors[slot] = door.mesh;
 }
 
-function spawnDoorOnConveyor(slot, { forceNew = false } = {}) {
+function effectiveConveyorSlot() {
+  if (isLineFeedPhase(state.phase) && state.pendingPickSlot != null) {
+    return state.pendingPickSlot;
+  }
+  if (isCycleBusy() && state.phase !== 'HOMING') {
+    return state.activeSlot;
+  }
+  return state.stockSlot;
+}
+
+function spawnDoorOnConveyor(slot, { forceNew = false, spawnX = null } = {}) {
   // Kinematic spawn of a distinct pool instance upstream (does not reuse EOAT/fitted meshes).
   const existing = doorById(state.beltDoorId[slot]);
-  if (existing && existing.status === 'belt' && !forceNew) {
+  if (existing && existing.status === 'belt' && !existing.clearing && !forceNew) {
     syncLaneFlags(slot);
     return existing;
   }
-  if (existing && existing.status === 'belt' && forceNew) {
+  if (existing && existing.status === 'belt' && !existing.clearing && forceNew) {
     // Keep existing; caller wants an additional door — only one head-of-line per lane.
     syncLaneFlags(slot);
     return existing;
+  }
+
+  const targetX = spawnX !== null ? spawnX : CONVEYOR_UPSTREAM_SPAWN_X;
+  const activeBelt = doorPool.filter((d) => d.status === 'belt');
+  const minBeltX = activeBelt.length ? Math.min(...activeBelt.map((d) => d.pos.x)) : Infinity;
+  if (minBeltX - targetX < CONVEYOR_MIN_DOOR_GAP) {
+    // Wait until upstream space clears so two doors never spawn overlapping.
+    syncLaneFlags(slot);
+    return null;
   }
 
   const door = acquireFreeDoor(slot);
@@ -829,7 +856,8 @@ function spawnDoorOnConveyor(slot, { forceNew = false } = {}) {
   door.status = 'belt';
   door.heldAtWindow = false;
   door.ready = false;
-  door.pos.set(CONVEYOR_SPAWN_X[slot], STOCK_DOOR_Y, CONVEYOR_DOOR_Z);
+  door.clearing = false;
+  door.pos.set(targetX, STOCK_DOOR_Y, CONVEYOR_DOOR_Z);
   door.quat.setFromAxisAngle(new THREE.Vector3(0, 0, 1), Math.PI);
   door.mesh.visible = true;
   state.beltDoorId[slot] = door.id;
@@ -841,7 +869,7 @@ function spawnDoorOnConveyor(slot, { forceNew = false } = {}) {
 function isDoorReady(slot) {
   if (state.feedMode !== 'conveyor') return true;
   const belt = doorById(state.beltDoorId[slot]);
-  return !!(belt && belt.status === 'belt' && belt.ready);
+  return !!(belt && belt.status === 'belt' && !belt.clearing && belt.ready);
 }
 
 function beltVelocity() {
@@ -857,8 +885,9 @@ function conveyorBeltRunning() {
 function updateBeltVisuals(dt, running) {
   const v = running ? beltVelocity() : 0;
   state.beltTravel += v * dt;
-  // Scrolling chevron UV on the deck — continuous motion cue (no cargo paddles).
-  beltScrollTexture.offset.x = (state.beltTravel * 0.55) % 1;
+  // PlaneGeometry maps U=[0..BELT_UV_REPEAT_X] along +X; negative offset.x scrolls +X in sync with doors.
+  const uvShift = (state.beltTravel * BELT_UV_REPEAT_X) / BELT_LENGTH_M;
+  beltScrollTexture.offset.x = ((-uvShift % 1) + 1) % 1;
   beltScrollTexture.needsUpdate = true;
   const omega = v / rollerRadius; // matching under-deck roller radius
   for (const roller of conveyorRollers) {
@@ -868,9 +897,9 @@ function updateBeltVisuals(dt, running) {
 
 /**
  * Conveyor kinematics (browser twin — rigid kinematic drive, not MuJoCo contacts):
- *   x_door' = v_belt  while on belt and not held at window
+ *   x_door' = v_belt  while on belt and not held at window (clamped by CONVEYOR_MIN_DOOR_GAP behind lead door)
  *   at pick window: clamp, v_rel=0, ready/held
- *   after grasp: EOAT owns that instance; a NEW pool door spawns upstream immediately
+ *   after grasp: EOAT owns that instance; a NEW pool door spawns upstream once space clears
  * Arrival time from spawn ≈ (pickX - spawnX) / v_belt
  */
 function updateConveyor(dt) {
@@ -882,70 +911,112 @@ function updateConveyor(dt) {
   const v = beltVelocity();
   updateBeltVisuals(dt, running);
 
+  const targetSlot = effectiveConveyorSlot();
+  // When Bay 1 (downstream at +0.34) is active, release any Bay 0 door blocking -0.34 so it clears +X.
+  if (targetSlot === 1) {
+    const door0 = doorById(state.beltDoorId[0]);
+    if (door0 && door0.status === 'belt' && !door0.clearing) {
+      door0.clearing = true;
+      door0.heldAtWindow = false;
+      door0.ready = false;
+      state.beltDoorId[0] = null;
+    }
+  }
+
+  // Ensure the active bay has a belt door (and Bay 1 is populated when Bay 0 is active, behind or ahead safely).
+  const activeBelt = doorById(state.beltDoorId[targetSlot]);
+  if (!activeBelt || activeBelt.status !== 'belt' || activeBelt.clearing) {
+    spawnDoorOnConveyor(targetSlot);
+  }
+  if (targetSlot === 0) {
+    const door1 = doorById(state.beltDoorId[1]);
+    if (!door1 || door1.status !== 'belt') {
+      spawnDoorOnConveyor(1);
+    }
+  }
+
   // Only pin the pick-target during approach — not during swing/fit/return.
   const pinningPickDoor = (state.phase === 'PRE_PICK' || state.phase === 'APPROACH_PICK')
     && state.eoatDoorId == null;
 
-  for (let slot = 0; slot < 2; slot++) {
-    // Ensure each lane has a head-of-line belt door (even while EOAT/fitted hold other instances).
-    if (!doorById(state.beltDoorId[slot]) || doorById(state.beltDoorId[slot]).status !== 'belt') {
-      spawnDoorOnConveyor(slot);
-    }
-    const belt = doorById(state.beltDoorId[slot]);
-    if (!belt || belt.status !== 'belt') continue;
+  // Process front-most door first so trailing doors maintain >= CONVEYOR_MIN_DOOR_GAP (never overlap).
+  const beltDoors = doorPool
+    .filter((d) => d.status === 'belt')
+    .sort((a, b) => b.pos.x - a.pos.x);
 
+  let aheadX = Infinity;
+  for (const belt of beltDoors) {
+    const slot = belt.lane;
     const pickX = STOCK_BAY_X[slot];
+    const maxAllowedX = aheadX - CONVEYOR_MIN_DOOR_GAP;
 
-    // Pin the door being picked once the arm has committed to approach.
-    if (pinningPickDoor && state.activeSlot === slot) {
-      belt.pos.set(pickX, STOCK_DOOR_Y, CONVEYOR_DOOR_Z);
+    if (!belt.clearing && pinningPickDoor && state.activeSlot === slot && state.beltDoorId[slot] === belt.id) {
+      const x = Math.min(pickX, maxAllowedX);
+      belt.pos.set(x, STOCK_DOOR_Y, CONVEYOR_DOOR_Z);
       belt.quat.setFromAxisAngle(new THREE.Vector3(0, 0, 1), Math.PI);
-      belt.ready = true;
-      belt.heldAtWindow = true;
-      syncLaneFlags(slot);
+      belt.ready = Math.abs(x - pickX) <= CONVEYOR_PICK_TOL;
+      belt.heldAtWindow = belt.ready;
+      aheadX = x;
       continue;
     }
 
-    if (belt.heldAtWindow) {
-      belt.pos.set(pickX, STOCK_DOOR_Y, CONVEYOR_DOOR_Z);
-      belt.ready = true;
-      syncLaneFlags(slot);
+    if (!belt.clearing && belt.heldAtWindow) {
+      const x = Math.min(pickX, maxAllowedX);
+      belt.pos.set(x, STOCK_DOOR_Y, CONVEYOR_DOOR_Z);
+      belt.ready = Math.abs(x - pickX) <= CONVEYOR_PICK_TOL;
+      aheadX = x;
       continue;
     }
 
     let x = belt.pos.x;
     if (running) {
-      x += v * dt;
-      if (x >= pickX - CONVEYOR_PICK_TOL) {
+      x = Math.min(x + v * dt, maxAllowedX);
+      if (belt.clearing) {
+        belt.ready = false;
+        belt.heldAtWindow = false;
+        if (x >= CONVEYOR_EXIT_X) {
+          releaseDoorToPool(belt);
+          continue;
+        }
+      } else if (x >= pickX - CONVEYOR_PICK_TOL && maxAllowedX >= pickX - CONVEYOR_PICK_TOL) {
         x = pickX;
         belt.heldAtWindow = true;
         belt.ready = true;
       } else {
         belt.ready = false;
+        belt.heldAtWindow = false;
       }
     } else {
-      belt.ready = Math.abs(x - pickX) <= CONVEYOR_PICK_TOL;
+      x = Math.min(x, maxAllowedX);
+      belt.ready = !belt.clearing && Math.abs(x - pickX) <= CONVEYOR_PICK_TOL;
     }
+
     belt.pos.set(x, STOCK_DOOR_Y, CONVEYOR_DOOR_Z);
     belt.quat.setFromAxisAngle(new THREE.Vector3(0, 0, 1), Math.PI);
-    syncLaneFlags(slot);
+    aheadX = x;
   }
+
+  syncLaneFlags(0);
+  syncLaneFlags(1);
 }
 
 function ensureUpstreamBeltDoor(slot, { forceRespawnUpstream = false } = {}) {
   // Guarantee a distinct belt door for the next pick; optionally shove it back upstream
   // so WAIT_CONVEYOR is a real step instead of an instant hand-off.
   let belt = doorById(state.beltDoorId[slot]);
-  if (!belt || belt.status !== 'belt') {
+  if (!belt || belt.status !== 'belt' || belt.clearing) {
     belt = spawnDoorOnConveyor(slot, { forceNew: false });
   }
-  if (belt && forceRespawnUpstream && (belt.heldAtWindow || belt.ready || belt.pos.x > CONVEYOR_SPAWN_X[slot] + 0.35)) {
-    // Keep the same instance (already distinct from the fitted/departed door) but send it
-    // back to the feed hood so travel + wait read as continuous line operation.
-    belt.heldAtWindow = false;
-    belt.ready = false;
-    belt.pos.set(CONVEYOR_SPAWN_X[slot], STOCK_DOOR_Y, CONVEYOR_DOOR_Z);
-    syncLaneFlags(slot);
+  if (belt && forceRespawnUpstream && (belt.heldAtWindow || belt.ready || belt.pos.x > CONVEYOR_UPSTREAM_SPAWN_X + 0.35)) {
+    const otherActive = doorPool.filter((d) => d.status === 'belt' && d.id !== belt.id);
+    const minOtherX = otherActive.length ? Math.min(...otherActive.map((d) => d.pos.x)) : Infinity;
+    if (minOtherX - CONVEYOR_UPSTREAM_SPAWN_X >= CONVEYOR_MIN_DOOR_GAP) {
+      belt.heldAtWindow = false;
+      belt.ready = false;
+      belt.clearing = false;
+      belt.pos.set(CONVEYOR_UPSTREAM_SPAWN_X, STOCK_DOOR_Y, CONVEYOR_DOOR_Z);
+      syncLaneFlags(slot);
+    }
   }
   return belt;
 }
@@ -1081,8 +1152,11 @@ function resetCell(keepCompleted = true) {
 
   clearAllDoorsToPool();
   if (state.feedMode === 'conveyor') {
-    spawnDoorOnConveyor(0);
-    spawnDoorOnConveyor(1);
+    // Spawn Bay 1 (downstream +0.34) ahead of Bay 0 (upstream -0.34) so they never cross or overlap.
+    spawnDoorOnConveyor(1, { spawnX: CONVEYOR_SPAWN_X[1] });
+    if (state.stockSlot === 0) {
+      spawnDoorOnConveyor(0, { spawnX: CONVEYOR_SPAWN_X[0] });
+    }
   } else {
     placeDoorOnRack(0);
     placeDoorOnRack(1);
@@ -1125,7 +1199,7 @@ function startCycle(slot) {
   if (state.feedMode === 'conveyor') {
     ensureUpstreamBeltDoor(slot);
     const belt = doorById(state.beltDoorId[slot]);
-    const x = belt ? belt.pos.x : CONVEYOR_SPAWN_X[slot];
+    const x = belt ? belt.pos.x : CONVEYOR_UPSTREAM_SPAWN_X;
     const dist = Math.max(0, STOCK_BAY_X[slot] - x);
     const eta = beltVelocity() > 1e-6 ? dist / beltVelocity() : 0;
     state.phase = 'WAIT_CONVEYOR';
@@ -1182,22 +1256,24 @@ function enterApproachPick() {
 function findDoorAtPickWindow(slot) {
   const pickX = STOCK_BAY_X[slot];
   const head = doorById(state.beltDoorId[slot]);
-  if (head && (head.status === 'belt' || head.status === 'rack')) return head;
+  if (head && (head.status === 'belt' || head.status === 'rack') && !head.clearing) return head;
   const atWindow = doorPool.find((d) => (
     d.lane === slot
     && (d.status === 'belt' || d.status === 'rack')
+    && !d.clearing
     && (d.ready || d.heldAtWindow || Math.abs(d.pos.x - pickX) <= CONVEYOR_PICK_TOL * 3)
   ));
   if (atWindow) return atWindow;
-  const laneBelts = doorPool.filter((d) => d.lane === slot && (d.status === 'belt' || d.status === 'rack'));
+  const laneBelts = doorPool.filter((d) => d.lane === slot && (d.status === 'belt' || d.status === 'rack') && !d.clearing);
   if (!laneBelts.length) return null;
   laneBelts.sort((a, b) => Math.abs(a.pos.x - pickX) - Math.abs(b.pos.x - pickX));
   return laneBelts[0];
 }
 
 function attachDoorMeshToEoat(door) {
-  // Ensure mesh pose is expressed in worldRoot, then reparent while preserving world transform
-  // so the panel leaves the belt with the EOAT (vacuum payload).
+  // Ensure robot joint transforms reflect current state.q before reparenting the door onto EOAT.
+  applyJoints(state.q);
+  eoatGrp.updateMatrixWorld(true);
   if (door.mesh.parent !== worldRoot) {
     worldRoot.attach(door.mesh);
   }
@@ -1684,7 +1760,10 @@ function bayStatus(slot) {
     const belt = doorById(state.beltDoorId[slot]);
     if (belt?.ready) return { text: `At window (#${belt.id})`, cls: 'bay-fitted' };
     if (belt) return { text: `On belt (#${belt.id})`, cls: 'bay-carried' };
-    return { text: 'Spawning…', cls: 'bay-stock' };
+    const clearingDoor = doorPool.find((d) => d.lane === slot && d.status === 'belt' && d.clearing);
+    if (clearingDoor) return { text: `Clearing (#${clearingDoor.id})`, cls: 'bay-carried' };
+    if (slot === 0 && effectiveConveyorSlot() === 1) return { text: 'Standby (Bay 1 feed)', cls: 'bay-stock' };
+    return { text: 'Queued…', cls: 'bay-stock' };
   }
   return { text: 'In rack', cls: 'bay-stock' };
 }
@@ -1866,12 +1945,14 @@ function syncControlInteractivity() {
   ui.btnPickFit.textContent = busy && state.phase !== 'HOMING' ? 'Restart…' : 'Pick & Fit';
 
   ui.btnHome.classList.toggle('is-busy', state.phase === 'HOMING');
-  ui.btnHome.disabled = state.phase === 'HOMING';
+  ui.btnHome.disabled = state.phase === 'HOMING' || isLineFeedPhase(state.phase);
   ui.btnHome.title = carrying
     ? 'Home while carrying will release the door mid-air — use Abort instead (H)'
-    : state.phase === 'HOMING'
-      ? 'Already homing'
-      : 'Return arm to home posture (H)';
+    : isLineFeedPhase(state.phase)
+      ? 'Robot already at home during BIW line transfer'
+      : state.phase === 'HOMING'
+        ? 'Already homing'
+        : 'Return arm to home posture (H)';
 
   ui.btnAbort.disabled = !canAbort;
   ui.btnAbort.title = canAbort
@@ -1932,13 +2013,12 @@ function requestFeedMode(mode) {
     return;
   }
   if (isCycleBusy() && state.phase !== 'HOMING') {
+    const resumeNote = state.autoLoop ? 'and continues Auto-Demo' : 'and idles the arm';
     requestConfirm({
       title: `Switch Door feed to ${next === 'conveyor' ? 'Conveyor' : 'Rack'}?`,
-      detail: `A cycle is in phase ${state.phase}. Switching aborts Auto-Demo, restores doors for the new feed, and idles the arm.`,
+      detail: `A cycle is in phase ${state.phase}. Switching restarts the cell for ${next === 'conveyor' ? 'Conveyor' : 'Rack'} feed ${resumeNote}.`,
       confirmLabel: `Switch to ${next === 'conveyor' ? 'Conveyor' : 'Rack'}`,
       onConfirm: () => {
-        state.autoLoop = false;
-        ui.autoLoop.checked = false;
         applyFeedMode(next);
       },
     });
@@ -2029,6 +2109,10 @@ function dropEoatDoorToPool() {
 function runHome() {
   if (state.phase === 'HOMING') {
     announceAction('Already homing.', { warn: true });
+    return;
+  }
+  if (isLineFeedPhase(state.phase)) {
+    announceAction('Robot is already at home during BIW line transfer.', { warn: true });
     return;
   }
   if (isCarryingDoor()) {
