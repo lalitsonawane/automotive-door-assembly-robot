@@ -18,7 +18,7 @@ Fixed Conveyor mode so continuous line operation is obvious: the belt **visibly 
 
 - Repo: `web/app.js`, `index.html`, `README.md`, `docs/notes/2026-12-06-conveyor-line-continuity.md`, `docs/notion-sync.md`
 - Proof media: `/cursor/stores/self/media/conveyor-line-*.png` (+ recording when captured)
-- Branch / PR: `lalit_cursor/conveyor-line-continuity-f39c`
+- Branch / PR: `lalit_cursor/conveyor-line-continuity-f39c` · https://github.com/lalitsonawane/automotive-door-assembly-robot/pull/4
 
 ## Open follow-ups
 
