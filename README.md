@@ -63,7 +63,7 @@ MuJoCo physics does **not** include a conveyor or car-line drive yet — kinetic
 | **Home** | Return arm to home; warns if a door is still on the EOAT |
 | **Latch / Unlatch** | After a fit is done — swing the door on A-pillar hinges |
 | **Reset** | Restore feed + idle (confirms if a cycle is active) |
-| **Feed** | Rack (static bays) or Conveyor (line feed) |
+| **Door feed** | **Rack** / **Conveyor** toggle under the dashboard header (always visible) and again at the top of **Cell Controls**. Operator Guide → Belt → *Change Door feed…* jumps there. |
 | **Stock / Speed / Belt / Car X·Y** | Bay selection, playback speed, belt speed (Conveyor), car body offset |
 
 Mid-cycle, **Pick & Fit** becomes **Restart…** and asks for confirmation. **Latch** stays disabled until the cycle reaches Done/Idle with a fitted door. In Conveyor mode, starting Pick & Fit while the door is still approaching shows *Blocked: door not yet at pick window*.

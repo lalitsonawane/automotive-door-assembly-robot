@@ -26,6 +26,18 @@
         <span id="status-badge" class="badge badge-run" role="status" aria-live="polite">ACTIVE</span>
       </header>
 
+      <!-- Always-visible Door feed (also repeated at top of Cell Controls). -->
+      <div class="feed-mode-panel feed-mode-panel-top" id="feed-mode-panel-top" aria-label="Door feed">
+        <div class="feed-mode-heading-row">
+          <span class="feed-mode-heading">Door feed</span>
+          <span class="feed-mode-live feed-mode-live-top" aria-live="polite">Rack</span>
+        </div>
+        <div class="feed-mode-toggle" role="group" aria-label="Door feed">
+          <button type="button" id="feed-btn-rack-top" class="feed-toggle is-active" aria-pressed="true" data-feed="rack">Rack</button>
+          <button type="button" id="feed-btn-conveyor-top" class="feed-toggle" aria-pressed="false" data-feed="conveyor">Conveyor</button>
+        </div>
+      </div>
+
       <section class="card ops-card" aria-labelledby="ops-heading">
         <h2 id="ops-heading" class="controls-heading">Operator Guide</h2>
         <div class="ops-now-next" aria-live="polite">
@@ -87,7 +99,12 @@
 
         <div class="conveyor-status-row" aria-live="polite">
           <span class="ops-label">Belt</span>
-          <span id="conveyor-status" class="ops-value">Rack feed</span>
+          <div class="conveyor-status-col">
+            <span id="conveyor-status" class="ops-value">Rack feed</span>
+            <button type="button" id="btn-goto-feed" class="btn-link-feed" title="Jump to Door feed in Cell Controls">
+              Change Door feed…
+            </button>
+          </div>
         </div>
       </section>
 
@@ -102,6 +119,28 @@
             <button type="button" id="confirm-yes" class="btn btn-danger">Confirm</button>
             <button type="button" id="confirm-no" class="btn">Cancel</button>
           </div>
+        </div>
+
+        <!-- Door feed is first so Conveyor is findable above Auto-Demo / cycle buttons. -->
+        <div class="feed-mode-panel" id="feed-mode-panel">
+          <div class="feed-mode-heading-row">
+            <span id="feed-mode-label" class="feed-mode-heading">Door feed</span>
+            <span id="feed-mode-live" class="feed-mode-live" aria-live="polite">Rack</span>
+          </div>
+          <p id="feed-hint" class="control-hint">Choose how doors arrive at the robot. Conveyor = moving belt line feed.</p>
+          <div class="feed-mode-toggle" role="group" aria-labelledby="feed-mode-label">
+            <button type="button" id="feed-btn-rack" class="feed-toggle is-active" aria-pressed="true" data-feed="rack">
+              Rack
+            </button>
+            <button type="button" id="feed-btn-conveyor" class="feed-toggle" aria-pressed="false" data-feed="conveyor">
+              Conveyor
+            </button>
+          </div>
+          <label class="sr-only" for="feed-mode">Door feed mode</label>
+          <select id="feed-mode" class="feed-mode-select" aria-describedby="feed-hint">
+            <option value="rack" selected>Rack (static bays)</option>
+            <option value="conveyor">Conveyor (line feed)</option>
+          </select>
         </div>
 
         <label class="checkbox-row">
@@ -126,13 +165,6 @@
         <p id="control-block-hint" class="control-hint control-block-hint" aria-live="polite"></p>
 
         <div class="form-grid">
-          <label for="feed-mode">Feed</label>
-          <select id="feed-mode" aria-describedby="feed-hint">
-            <option value="rack" selected>Rack (static bays)</option>
-            <option value="conveyor">Conveyor (line feed)</option>
-          </select>
-          <span id="feed-hint" class="sr-only">Choose static stock rack or continuous conveyor door feed.</span>
-
           <label for="stock-slot">Stock</label>
           <select id="stock-slot" aria-describedby="stock-hint">
             <option value="0">Bay 0: Blue Primer</option>

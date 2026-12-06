@@ -1530,6 +1530,15 @@ const PHASE_GUIDE = {
 const ui = {
   autoLoop: document.getElementById('auto-loop'),
   feedMode: document.getElementById('feed-mode'),
+  feedPanel: document.getElementById('feed-mode-panel'),
+  feedPanelTop: document.getElementById('feed-mode-panel-top'),
+  feedBtnRack: document.getElementById('feed-btn-rack'),
+  feedBtnConveyor: document.getElementById('feed-btn-conveyor'),
+  feedBtnRackTop: document.getElementById('feed-btn-rack-top'),
+  feedBtnConveyorTop: document.getElementById('feed-btn-conveyor-top'),
+  feedModeLive: document.getElementById('feed-mode-live'),
+  feedModeLiveTop: document.querySelector('.feed-mode-live-top'),
+  btnGotoFeed: document.getElementById('btn-goto-feed'),
   stockSlot: document.getElementById('stock-slot'),
   cycleSpeed: document.getElementById('cycle-speed'),
   cycleSpeedVal: document.getElementById('cycle-speed-val'),
@@ -1888,14 +1897,61 @@ function syncControlInteractivity() {
       : 'Blocked: wait until the cycle reaches Done/Idle';
 
   ui.stockSlot.disabled = busy && state.phase !== 'HOMING';
-  if (ui.feedMode) {
-    ui.feedMode.disabled = busy && state.phase !== 'HOMING';
+  // Door feed stays enabled: mid-cycle changes confirm + reset so Conveyor is always reachable.
+  if (ui.feedMode) ui.feedMode.disabled = false;
+  for (const btn of [ui.feedBtnRack, ui.feedBtnConveyor, ui.feedBtnRackTop, ui.feedBtnConveyorTop]) {
+    if (btn) btn.disabled = false;
   }
   if (ui.beltSpeed) {
     const beltEnabled = state.feedMode === 'conveyor' && !(busy && state.phase !== 'HOMING' && state.phase !== 'WAIT_CONVEYOR');
     ui.beltSpeed.disabled = !beltEnabled;
   }
+  syncFeedModeControls();
   updateOperatorGuide();
+}
+
+function syncFeedModeControls() {
+  const onConveyor = state.feedMode === 'conveyor';
+  if (ui.feedMode) ui.feedMode.value = onConveyor ? 'conveyor' : 'rack';
+  const pairs = [
+    [ui.feedBtnRack, !onConveyor],
+    [ui.feedBtnConveyor, onConveyor],
+    [ui.feedBtnRackTop, !onConveyor],
+    [ui.feedBtnConveyorTop, onConveyor],
+  ];
+  for (const [btn, active] of pairs) {
+    if (!btn) continue;
+    btn.classList.toggle('is-active', active);
+    btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+  }
+  const live = onConveyor ? 'Conveyor' : 'Rack';
+  if (ui.feedModeLive) ui.feedModeLive.textContent = live;
+  if (ui.feedModeLiveTop) ui.feedModeLiveTop.textContent = live;
+  if (ui.btnGotoFeed) {
+    ui.btnGotoFeed.textContent = onConveyor ? 'Door feed: Conveyor ✓' : 'Change Door feed…';
+  }
+}
+
+function requestFeedMode(mode) {
+  const next = mode === 'conveyor' ? 'conveyor' : 'rack';
+  if (next === state.feedMode) {
+    announceAction(next === 'conveyor' ? 'Already on Conveyor door feed.' : 'Already on Rack door feed.');
+    return;
+  }
+  if (isCycleBusy() && state.phase !== 'HOMING') {
+    requestConfirm({
+      title: `Switch Door feed to ${next === 'conveyor' ? 'Conveyor' : 'Rack'}?`,
+      detail: `A cycle is in phase ${state.phase}. Switching aborts Auto-Demo, restores doors for the new feed, and idles the arm.`,
+      confirmLabel: `Switch to ${next === 'conveyor' ? 'Conveyor' : 'Rack'}`,
+      onConfirm: () => {
+        state.autoLoop = false;
+        ui.autoLoop.checked = false;
+        applyFeedMode(next);
+      },
+    });
+    return;
+  }
+  applyFeedMode(next);
 }
 
 function applyFeedMode(mode, { announce = true } = {}) {
@@ -1906,14 +1962,29 @@ function applyFeedMode(mode, { announce = true } = {}) {
     return;
   }
   state.feedMode = next;
-  if (ui.feedMode) ui.feedMode.value = next;
+  syncFeedModeControls();
   resetCell(true);
   if (announce) {
     announceAction(next === 'conveyor'
-      ? 'Conveyor feed enabled — doors travel to pick windows before grasp.'
-      : 'Rack feed enabled — doors sit in static stock cradles.');
+      ? 'Conveyor door feed enabled — doors travel on the belt to pick windows.'
+      : 'Rack door feed enabled — doors sit in static stock cradles.');
   }
   syncControlInteractivity();
+}
+
+function focusDoorFeedControl() {
+  const panel = ui.feedPanelTop || ui.feedPanel;
+  if (panel) {
+    panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    panel.classList.remove('is-spotlight');
+    void panel.offsetWidth;
+    panel.classList.add('is-spotlight');
+  }
+  const target = state.feedMode === 'conveyor'
+    ? (ui.feedBtnConveyorTop || ui.feedBtnConveyor)
+    : (ui.feedBtnRackTop || ui.feedBtnRack);
+  if (target) target.focus();
+  else if (ui.feedMode) ui.feedMode.focus();
 }
 
 function beginPickFit(slot) {
@@ -2080,13 +2151,23 @@ ui.btnReset.addEventListener('click', () => {
 });
 
 ui.feedMode.addEventListener('change', () => {
-  if (isCycleBusy() && state.phase !== 'HOMING') {
-    ui.feedMode.value = state.feedMode;
-    announceAction('Feed mode locked while a cycle is running.', { warn: true });
-    return;
-  }
-  applyFeedMode(ui.feedMode.value);
+  requestFeedMode(ui.feedMode.value);
 });
+
+for (const btn of [ui.feedBtnRack, ui.feedBtnRackTop]) {
+  if (btn) btn.addEventListener('click', () => requestFeedMode('rack'));
+}
+for (const btn of [ui.feedBtnConveyor, ui.feedBtnConveyorTop]) {
+  if (btn) btn.addEventListener('click', () => requestFeedMode('conveyor'));
+}
+if (ui.btnGotoFeed) {
+  ui.btnGotoFeed.addEventListener('click', () => {
+    focusDoorFeedControl();
+    if (state.feedMode !== 'conveyor') {
+      announceAction('Door feed is under the dashboard header (and again at the top of Cell Controls). Choose Conveyor for the moving belt.');
+    }
+  });
+}
 
 ui.stockSlot.addEventListener('change', () => {
   state.stockSlot = Number(ui.stockSlot.value);
