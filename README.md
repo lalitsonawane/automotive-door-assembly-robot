@@ -35,15 +35,27 @@ Controls stay in the dashboard column so they never overlay the robot meshes.
 | Mode | Behavior |
 | --- | --- |
 | **Rack** (default) | Doors sit in the two static stock cradles. Pick & Fit starts `PRE_PICK` immediately. |
-| **Conveyor** | Doors travel +X along a line-side belt to bay pick windows. The arm enters `WAIT_CONVEYOR` until the selected door is inside the window, then runs the normal pick-and-fit FSM. Belt pauses while a door is carried / fitted; Abort/Reset respawns doors upstream. |
+| **Conveyor** | Doors **ride** a line-side belt at constant velocity to bay pick windows. The arm enters `WAIT_CONVEYOR` until the door is held at the window, then runs Pick & Fit. After a fit, the **car body advances** so the next cycle fits the **same-side** door on a new BIW (not a second door on the same car). |
 
-MuJoCo physics does **not** include a conveyor in this repo yet — Conveyor mode is browser-twin only.
+MuJoCo physics does **not** include a conveyor or car-line drive yet — kinetics below are browser-twin (rigid kinematic). A MuJoCo MJCF belt + welds can follow if contact-level fidelity is required.
+
+#### Conveyor kinetic model (browser twin)
+
+| Quantity | Model |
+| --- | --- |
+| Belt velocity | Constant `v_belt = beltSpeed × speedScale` (m/s) along **+X** while the drive runs |
+| Door on belt | `ẋ = v_belt` (no slip). Pose `(x, stock Y, pick Z)` |
+| Pick window | When `x ≥ pickX − tol`, clamp `x = pickX`, hold `v_rel = 0`, set `doorReady` |
+| Grasp | Door leaves the belt; EOAT owns pose; next door can spawn upstream when the mesh is free |
+| Spawn / ETA | Upstream at `CONVEYOR_SPAWN_X[bay]`; arrival ≈ `(pickX − spawnX) / v_belt` |
+| Belt pause | While vacuum carries a door, or during `ADVANCE_CAR` |
+| Car line feed | After `DONE`, BIW departs +X with the fitted door; empty BIW arrives from −X; next cycle uses the **same bay** |
 
 ### Controls
 
 | Control | Action |
 | --- | --- |
-| **Auto-Demo Loop** | Alternates Bay 0 ↔ Bay 1 when idle/done |
+| **Auto-Demo Loop** | Repeats the selected bay on successive car bodies (same-side line feed) |
 | **Pick & Fit** | Start (or confirm-restart) a cycle for the selected stock bay |
 | **Abort** | Stop auto-demo, restore doors (rack cradles or conveyor spawn), idle the arm (confirm) |
 | **Home** | Return arm to home; warns if a door is still on the EOAT |
@@ -71,11 +83,11 @@ Focus the page (not a text field), then:
 
 ### Pick-and-fit sequence
 
-Optional conveyor gate, then 14 motion steps:
+Optional conveyor gate + car advance, then the pick-and-fit motion steps:
 
-`WAIT_CONVEYOR` (Conveyor feed only) → `PRE_PICK` → `APPROACH_PICK` → `GRASP` → `LIFT_FROM_STOCK` → `RETRACT_FROM_STOCK` → `SWING_TO_CAR` → `PRE_FIT_ALIGN` → `INSERT_DOOR` → `SEAT_AND_LATCH` → `SEAT_SETTLE` → `RELEASE_AND_RETRACT` → `RETURN_HOME` → `VERIFY_SETTLED` → `DONE`
+`WAIT_CONVEYOR` (Conveyor) → `PRE_PICK` → … → `DONE` → `ADVANCE_CAR` (next BIW for same-side fit)
 
-The browser twin mirrors this FSM with analytical IK; the Python controller drives the rack-fed stages under MuJoCo physics (no MJCF conveyor yet).
+The browser twin mirrors this FSM with analytical IK; the Python controller drives the rack-fed stages under MuJoCo physics (no MJCF conveyor / car line yet).
 
 ## System overview
 

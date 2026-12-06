@@ -12,11 +12,14 @@ const MAX_ARM_REACH_M = 1.016;
 const DOOR_MASS_KG = 6.5;
 
 // Line-side conveyor (browser twin): doors travel +X toward bay pick windows.
-const CONVEYOR_Y = STOCK_DOOR_Y;
-const CONVEYOR_Z = 0.30;
-const CONVEYOR_SPAWN_X = [-1.20, -1.75];
-const CONVEYOR_PICK_TOL = 0.028;
-const CONVEYOR_DEFAULT_SPEED = 0.28;
+const CONVEYOR_Y = STOCK_DOOR_Y - 0.02; // Slightly line-side of the stock face
+const CONVEYOR_DECK_Z = 0.455; // Top of belt — doors ride just above
+const CONVEYOR_DOOR_Z = STOCK_DOOR_Z; // Keep pick pose at stock Z
+const CONVEYOR_SPAWN_X = [-1.85, -2.35];
+const CONVEYOR_PICK_TOL = 0.030;
+const CONVEYOR_DEFAULT_SPEED = 0.32;
+const CAR_LINE_DEPART_X = 2.35;
+const CAR_LINE_ARRIVE_X = -2.35;
 
 const JOINT_NAMES = [
   'rail x',
@@ -269,17 +272,41 @@ STOCK_BAY_X.forEach((bx) => {
 const conveyorGrp = new THREE.Group();
 conveyorGrp.position.set(0, CONVEYOR_Y, 0);
 worldRoot.add(conveyorGrp);
-addBox(conveyorGrp, [1.05, 0.09, 0.022], [-0.35, -0.12, CONVEYOR_Z], MAT.darkSteel);
-addBox(conveyorGrp, [1.02, 0.075, 0.008], [-0.35, -0.12, CONVEYOR_Z + 0.028], MAT.rubberBlack);
-for (const px of [-1.15, -0.75, -0.35, 0.05, 0.45]) {
-  addCylZ(conveyorGrp, 0.028, 0.085, [px, -0.12, CONVEYOR_Z], MAT.brushedAlu, [Math.PI / 2, 0, 0]);
+
+// Long frame + deck (extends well past upstream spawn and both pick windows).
+addBox(conveyorGrp, [1.55, 0.16, 0.045], [-0.55, 0, CONVEYOR_DECK_Z - 0.055], MAT.darkSteel);
+const beltDeck = addBox(conveyorGrp, [1.52, 0.13, 0.012], [-0.55, 0, CONVEYOR_DECK_Z], MAT.rubberBlack);
+// Side rails
+addBox(conveyorGrp, [1.52, 0.012, 0.035], [-0.55, 0.145, CONVEYOR_DECK_Z + 0.03], MAT.brushedAlu);
+addBox(conveyorGrp, [1.52, 0.012, 0.035], [-0.55, -0.145, CONVEYOR_DECK_Z + 0.03], MAT.brushedAlu);
+// Legs
+for (const px of [-1.90, -1.10, -0.30, 0.50]) {
+  addBox(conveyorGrp, [0.035, 0.04, CONVEYOR_DECK_Z * 0.5], [px, 0.12, CONVEYOR_DECK_Z * 0.5], MAT.darkSteel);
+  addBox(conveyorGrp, [0.035, 0.04, CONVEYOR_DECK_Z * 0.5], [px, -0.12, CONVEYOR_DECK_Z * 0.5], MAT.darkSteel);
 }
-addBox(conveyorGrp, [0.04, 0.10, 0.06], [-1.30, -0.12, CONVEYOR_Z + 0.05], MAT.safetyYellow);
+// Drive / idler rollers (animated while belt runs)
+const conveyorRollers = [];
+for (let i = 0; i < 9; i++) {
+  const px = -2.00 + i * 0.36;
+  const roller = addCylZ(conveyorGrp, 0.038, 0.14, [px, 0, CONVEYOR_DECK_Z - 0.01], MAT.brushedAlu, [Math.PI / 2, 0, 0]);
+  conveyorRollers.push(roller);
+}
+// Upstream feed hood + pick-window markers
+addBox(conveyorGrp, [0.08, 0.17, 0.10], [-2.15, 0, CONVEYOR_DECK_Z + 0.08], MAT.safetyYellow);
 STOCK_BAY_X.forEach((bx, idx) => {
-  addBox(conveyorGrp, [0.04, 0.02, 0.05], [bx, -0.02, CONVEYOR_Z + 0.06], MAT.safetyYellow);
-  addBox(conveyorGrp, [0.01, 0.08, 0.04], [bx, -0.10, CONVEYOR_Z + 0.08], idx === 0 ? MAT.doorBlue : MAT.doorCrimson);
+  addBox(conveyorGrp, [0.055, 0.02, 0.055], [bx, 0.155, CONVEYOR_DECK_Z + 0.07], MAT.safetyYellow);
+  addBox(conveyorGrp, [0.012, 0.10, 0.05], [bx, 0.08, CONVEYOR_DECK_Z + 0.09], idx === 0 ? MAT.doorBlue : MAT.doorCrimson);
+  // Floor chevron at window
+  addBox(conveyorGrp, [0.05, 0.12, 0.004], [bx, 0, CONVEYOR_DECK_Z + 0.014], MAT.safetyYellow);
 });
+// Scrolling belt stripe markers (visual motion cue)
+const beltStripes = [];
+for (let i = 0; i < 12; i++) {
+  const stripe = addBox(conveyorGrp, [0.04, 0.11, 0.003], [-2.0 + i * 0.28, 0, CONVEYOR_DECK_Z + 0.013], MAT.safetyYellow);
+  beltStripes.push(stripe);
+}
 conveyorGrp.visible = false;
+void beltDeck; // retained for future UV/material tweaks
 
 // --- Automotive Doors ---
 function buildDoor(paintMat) {
@@ -522,9 +549,14 @@ const state = {
   carXOffset: 0.0,
   carYOffset: 0.0,
   feedMode: 'rack', // 'rack' | 'conveyor'
-  beltSpeed: CONVEYOR_DEFAULT_SPEED,
+  beltSpeed: CONVEYOR_DEFAULT_SPEED, // m/s constant belt velocity (kinematic)
+  beltTravel: 0.0, // integrated belt distance for stripe/roller animation
   doorReady: [false, false],
   doorOnBelt: [false, false],
+  doorHeldAtWindow: [false, false], // stopped at pick window awaiting grasp
+  carLineX: 0.0, // BIW station offset along cell X (line feed)
+  carAdvance: null, // { stage, t, dur, nextSlot } | null
+  pendingPickSlot: null,
 
   q: HOME_Q.slice(),
   qPrev: HOME_Q.slice(),
@@ -544,7 +576,6 @@ const state = {
   cycleTime: 0.0,
 
   dwellTimer: 0.6,
-  autoNextSlot: 0,
   segTraj: null,
   segDuration: 1.0,
   segElapsed: 0.0,
@@ -560,28 +591,40 @@ const state = {
   fittedSlot: null,
 };
 
+function carWorldX() {
+  return state.carXOffset + state.carLineX;
+}
+
 function syncDoorMeshes() {
   for (let i = 0; i < 2; i++) {
     doors[i].position.copy(state.doorPos[i]);
     doors[i].quaternion.copy(state.doorQuat[i]);
+    doors[i].visible = true;
   }
-  carGrp.position.set(state.carXOffset, CAR_BASE_Y + state.carYOffset, 0);
-  conveyorGrp.visible = state.feedMode === 'conveyor';
-  rackGrp.visible = true;
+  carGrp.position.set(carWorldX(), CAR_BASE_Y + state.carYOffset, 0);
+  const onConveyor = state.feedMode === 'conveyor';
+  conveyorGrp.visible = onConveyor;
+  // Hide static rack cradles in conveyor mode so the belt reads clearly.
+  rackGrp.visible = !onConveyor;
 }
 
 function placeDoorOnRack(slot) {
   state.doorOnBelt[slot] = false;
   state.doorReady[slot] = false;
+  state.doorHeldAtWindow[slot] = false;
   state.doorPos[slot].set(STOCK_BAY_X[slot], STOCK_DOOR_Y, STOCK_DOOR_Z);
   state.doorQuat[slot].setFromAxisAngle(new THREE.Vector3(0, 0, 1), Math.PI);
+  doors[slot].visible = true;
 }
 
 function spawnDoorOnConveyor(slot) {
+  // Kinematic spawn: door appears upstream with belt velocity (no slip relative to belt).
   state.doorOnBelt[slot] = true;
   state.doorReady[slot] = false;
-  state.doorPos[slot].set(CONVEYOR_SPAWN_X[slot], STOCK_DOOR_Y, STOCK_DOOR_Z);
+  state.doorHeldAtWindow[slot] = false;
+  state.doorPos[slot].set(CONVEYOR_SPAWN_X[slot], STOCK_DOOR_Y, CONVEYOR_DOOR_Z);
   state.doorQuat[slot].setFromAxisAngle(new THREE.Vector3(0, 0, 1), Math.PI);
+  doors[slot].visible = true;
 }
 
 function isDoorReady(slot) {
@@ -589,59 +632,159 @@ function isDoorReady(slot) {
   return state.doorReady[slot] === true;
 }
 
-function conveyorBeltPaused() {
-  // Pause belt while arm owns a door mid-cycle (after grasp through verify).
-  if (state.vacuumOn) return true;
-  const p = state.phase;
-  return !(
-    p === 'IDLE' ||
-    p === 'DONE' ||
-    p === 'WAIT_CONVEYOR' ||
-    p === 'HOMING' ||
-    p === 'PRE_PICK' ||
-    p === 'APPROACH_PICK'
-  );
+function beltVelocity() {
+  return state.beltSpeed * state.speedScale;
 }
 
+function conveyorBeltRunning() {
+  // Belt runs whenever conveyor mode is on, except while any door is held mid-carry
+  // after grasp through seat — other lane can still crawl if not vacuum-owned.
+  // Whole-belt pause only while vacuum carries (shared drive).
+  if (state.vacuumOn) return false;
+  if (state.phase === 'ADVANCE_CAR') return false;
+  return state.feedMode === 'conveyor';
+}
+
+function updateBeltVisuals(dt, running) {
+  const v = running ? beltVelocity() : 0;
+  state.beltTravel += v * dt;
+  const stripePitch = 0.28;
+  const stripeOrigin = -2.0;
+  for (let i = 0; i < beltStripes.length; i++) {
+    let x = stripeOrigin + i * stripePitch + (state.beltTravel % stripePitch);
+    if (x > 0.95) x -= stripePitch * beltStripes.length;
+    beltStripes[i].position.x = x;
+  }
+  const omega = v / 0.038; // roller radius ≈ 38 mm
+  for (const roller of conveyorRollers) {
+    roller.rotation.x += omega * dt;
+  }
+}
+
+/**
+ * Conveyor kinematics (browser twin — rigid kinematic drive, not MuJoCo contacts):
+ *   x_door' = v_belt  while on belt and not held at window
+ *   at pick window (|x - pickX| <= tol): clamp, v=0, doorReady=true (hold for pick)
+ *   after grasp: door leaves belt (EOAT attachment wins); spawn next when mesh free
+ * Arrival time from spawn ≈ (pickX - spawnX) / v_belt
+ */
 function updateConveyor(dt) {
-  if (state.feedMode !== 'conveyor') return;
-  const paused = conveyorBeltPaused();
-  const speed = state.beltSpeed * state.speedScale;
+  if (state.feedMode !== 'conveyor') {
+    updateBeltVisuals(dt, false);
+    return;
+  }
+  const running = conveyorBeltRunning();
+  const v = beltVelocity();
+  updateBeltVisuals(dt, running);
+
   const pickingCommitted = state.phase !== 'IDLE'
     && state.phase !== 'DONE'
     && state.phase !== 'WAIT_CONVEYOR'
-    && state.phase !== 'HOMING';
+    && state.phase !== 'HOMING'
+    && state.phase !== 'ADVANCE_CAR';
 
   for (let slot = 0; slot < 2; slot++) {
     if (state.fittedSlot === slot) continue;
     if (state.vacuumOn && state.activeSlot === slot) continue;
-    if (!state.doorOnBelt[slot]) {
-      // Only auto-spawn when the mesh is free (not carried / not fitted).
+
+    // Respawn when the door mesh is free (after car advance cleared a fitted door).
+    if (!state.doorOnBelt[slot] && !state.vacuumOn) {
       spawnDoorOnConveyor(slot);
     }
+    if (!state.doorOnBelt[slot]) continue;
 
     const pickX = STOCK_BAY_X[slot];
-    // Freeze the door once the arm has committed to picking it (PRE_PICK+).
+
+    // Once PRE_PICK+ owns this slot, pin at window (arm approach target).
     if (pickingCommitted && state.activeSlot === slot) {
-      state.doorPos[slot].set(pickX, STOCK_DOOR_Y, STOCK_DOOR_Z);
+      state.doorPos[slot].set(pickX, STOCK_DOOR_Y, CONVEYOR_DOOR_Z);
       state.doorQuat[slot].setFromAxisAngle(new THREE.Vector3(0, 0, 1), Math.PI);
+      state.doorReady[slot] = true;
+      state.doorHeldAtWindow[slot] = true;
+      continue;
+    }
+
+    // Hold at window: zero relative velocity until grasp.
+    if (state.doorHeldAtWindow[slot]) {
+      state.doorPos[slot].set(pickX, STOCK_DOOR_Y, CONVEYOR_DOOR_Z);
       state.doorReady[slot] = true;
       continue;
     }
 
     let x = state.doorPos[slot].x;
-    if (!paused) {
-      if (x < pickX - CONVEYOR_PICK_TOL) {
-        x = Math.min(pickX, x + speed * dt);
-      } else if (x > pickX + CONVEYOR_PICK_TOL) {
-        x = Math.max(pickX, x - speed * dt);
-      } else {
+    if (running) {
+      // Constant belt velocity along +X (kinematic ride, no slip).
+      x += v * dt;
+      if (x >= pickX - CONVEYOR_PICK_TOL) {
         x = pickX;
+        state.doorHeldAtWindow[slot] = true;
+        state.doorReady[slot] = true;
+      } else {
+        state.doorReady[slot] = false;
+      }
+    } else {
+      state.doorReady[slot] = Math.abs(x - pickX) <= CONVEYOR_PICK_TOL;
+    }
+    state.doorPos[slot].set(x, STOCK_DOOR_Y, CONVEYOR_DOOR_Z);
+    state.doorQuat[slot].setFromAxisAngle(new THREE.Vector3(0, 0, 1), Math.PI);
+  }
+}
+
+function beginCarAdvance(nextSlot) {
+  // Line-feed: fitted door leaves with current BIW; empty BIW arrives for same-side fit.
+  state.pendingPickSlot = nextSlot;
+  state.carAdvance = {
+    stage: 'depart',
+    t: 0,
+    dur: Math.max(0.9, 1.8 / state.speedScale),
+  };
+  state.phase = 'ADVANCE_CAR';
+  state.segTraj = null;
+  state.detail = `Advancing car body — Door ${state.fittedSlot} leaves station; next BIW approaches for Bay ${nextSlot}.`;
+  state.unlatched = false;
+  state.latchEngaged = true;
+}
+
+function updateCarAdvance(dt) {
+  if (!state.carAdvance) return;
+  const adv = state.carAdvance;
+  adv.t += dt;
+  const u = Math.min(1, adv.t / adv.dur);
+  const ease = 0.5 * (1 - Math.cos(Math.PI * u));
+
+  if (adv.stage === 'depart') {
+    state.carLineX = THREE.MathUtils.lerp(0, CAR_LINE_DEPART_X, ease);
+    // Fitted door rides the departing BIW (updateDoorAttachment uses carLineX via getCarTarget).
+    if (u >= 1) {
+      const leftSlot = state.fittedSlot;
+      state.fittedSlot = null;
+      state.hingeEngaged = false;
+      state.latchEngaged = false;
+      state.fitVerified = false;
+      state.swingAngle = 0;
+      if (leftSlot !== null) {
+        if (state.feedMode === 'conveyor') spawnDoorOnConveyor(leftSlot);
+        else placeDoorOnRack(leftSlot);
+      }
+      state.carLineX = CAR_LINE_ARRIVE_X;
+      adv.stage = 'arrive';
+      adv.t = 0;
+      state.detail = `Next car body approaching station for Bay ${state.pendingPickSlot} same-side fit.`;
+    }
+  } else if (adv.stage === 'arrive') {
+    state.carLineX = THREE.MathUtils.lerp(CAR_LINE_ARRIVE_X, 0, ease);
+    if (u >= 1) {
+      state.carLineX = 0;
+      state.carAdvance = null;
+      const slot = state.pendingPickSlot ?? state.stockSlot;
+      state.pendingPickSlot = null;
+      state.phase = 'IDLE';
+      state.detail = 'New car body at station — ready for same-side Pick & Fit.';
+      state.dwellTimer = state.autoLoop ? 0.35 : 0.0;
+      if (state.autoLoop) {
+        startCycle(slot);
       }
     }
-    state.doorPos[slot].set(x, STOCK_DOOR_Y, STOCK_DOOR_Z);
-    state.doorQuat[slot].setFromAxisAngle(new THREE.Vector3(0, 0, 1), Math.PI);
-    state.doorReady[slot] = Math.abs(x - pickX) <= CONVEYOR_PICK_TOL;
   }
 }
 
@@ -652,7 +795,7 @@ function resetCell(keepCompleted = true) {
   state.clampNorm = 0;
   state.phase = 'IDLE';
   state.detail = state.feedMode === 'conveyor'
-    ? 'Conveyor mode — waiting for doors at pick windows.'
+    ? 'Conveyor mode — doors ride the belt to pick windows.'
     : 'Ready to pick door from stock.';
   state.vacuumOn = false;
   state.clampClosed = false;
@@ -664,6 +807,10 @@ function resetCell(keepCompleted = true) {
   state.cycleTime = 0.0;
   state.segTraj = null;
   state.fittedSlot = null;
+  state.carLineX = 0;
+  state.carAdvance = null;
+  state.pendingPickSlot = null;
+  state.beltTravel = 0;
   state.dwellTimer = state.autoLoop ? 0.6 : 0.0;
   state.completedCycles = keepCompleted ? prevCount : 0;
 
@@ -690,7 +837,14 @@ function makeCartesianLine(qStart, pStart, pEnd, xDir, zDir, steps = 20, railPre
 }
 
 function startCycle(slot) {
-  if (state.fittedSlot === slot) resetCell(true);
+  // Same-side line feed: if a door is already fitted, advance the car body first
+  // rather than stacking another door on the same BIW.
+  if (state.fittedSlot !== null) {
+    beginCarAdvance(slot);
+    return;
+  }
+  if (state.phase === 'ADVANCE_CAR') return;
+
   state.activeSlot = slot;
   state.vacuumOn = false;
   state.clampClosed = false;
@@ -705,7 +859,9 @@ function startCycle(slot) {
   if (state.feedMode === 'conveyor' && !isDoorReady(slot)) {
     if (!state.doorOnBelt[slot]) spawnDoorOnConveyor(slot);
     state.phase = 'WAIT_CONVEYOR';
-    state.detail = `Waiting for Bay ${slot} door to reach the conveyor pick window.`;
+    const dist = Math.max(0, STOCK_BAY_X[slot] - state.doorPos[slot].x);
+    const eta = beltVelocity() > 1e-6 ? dist / beltVelocity() : 0;
+    state.detail = `Waiting for Bay ${slot} door — belt ${beltVelocity().toFixed(2)} m/s, ~${eta.toFixed(1)} s to pick window.`;
     return;
   }
   enterPrePick();
@@ -721,7 +877,7 @@ function getStockPickup(slot) {
 }
 
 function getCarTarget() {
-  return new THREE.Vector3(state.carXOffset, CAR_BASE_Y + state.carYOffset + CAR_DOOR_REL_Y, CAR_DOOR_Z);
+  return new THREE.Vector3(carWorldX(), CAR_BASE_Y + state.carYOffset + CAR_DOOR_REL_Y, CAR_DOOR_Z);
 }
 
 function scheduleSeg(pts, dur, phase, detail) {
@@ -754,8 +910,10 @@ function enterGrasp() {
   state.detail = `Vacuum ON + clamp jaws closed on door ${state.activeSlot}.`;
   state.clampClosed = true;
   state.vacuumOn = true;
+  // Door leaves the belt: kinematic ownership transfers to EOAT.
   state.doorOnBelt[state.activeSlot] = false;
   state.doorReady[state.activeSlot] = false;
+  state.doorHeldAtWindow[state.activeSlot] = false;
   state.segTraj = null;
   state.dwellTimer = 0.35 / state.speedScale;
 }
@@ -897,6 +1055,7 @@ const CYCLE_STEPS = [
   { id: 'RETURN_HOME', label: '12. Home' },
   { id: 'VERIFY_SETTLED', label: '13. Verify' },
   { id: 'DONE', label: '14. Done' },
+  { id: 'ADVANCE_CAR', label: '15. Next car' },
 ];
 
 const PHASE_GUIDE = {
@@ -907,6 +1066,10 @@ const PHASE_GUIDE = {
   WAIT_CONVEYOR: {
     now: 'Waiting for conveyor door at pick window',
     next: 'Approach & grasp when the door arrives',
+  },
+  ADVANCE_CAR: {
+    now: 'Advancing car body on the line',
+    next: 'Same-side Pick & Fit on the next BIW',
   },
   PRE_PICK: {
     now: 'Moving to pre-pick standoff at stock',
@@ -962,7 +1125,7 @@ const PHASE_GUIDE = {
   },
   DONE: {
     now: 'Cycle complete — door fitted & verified',
-    next: 'Unlatch to swing, Reset, or wait for Auto-Demo',
+    next: 'Next car advances for same-side fit (or Unlatch / Reset)',
   },
   HOMING: {
     now: 'Homing arm to safe posture',
@@ -1127,11 +1290,21 @@ function bayStatus(slot) {
 
 function conveyorStatusText() {
   if (state.feedMode !== 'conveyor') return 'Rack feed';
+  if (state.phase === 'ADVANCE_CAR') {
+    return state.carAdvance?.stage === 'depart' ? 'Belt paused · car departing' : 'Belt paused · next BIW arriving';
+  }
   const slot = state.stockSlot;
-  if (state.vacuumOn && state.activeSlot === slot) return `Bay ${slot} held on EOAT`;
-  if (state.doorReady[slot]) return `Bay ${slot} at pick window`;
-  if (state.doorOnBelt[slot]) return `Bay ${slot} approaching`;
-  return 'Conveyor idle';
+  const v = beltVelocity();
+  if (state.vacuumOn && state.activeSlot === slot) return `Bay ${slot} held on EOAT · belt paused`;
+  if (state.doorHeldAtWindow[slot] || state.doorReady[slot]) {
+    return `Bay ${slot} held at window · v=0 (was ${state.beltSpeed.toFixed(2)} m/s)`;
+  }
+  if (state.doorOnBelt[slot]) {
+    const dist = Math.max(0, STOCK_BAY_X[slot] - state.doorPos[slot].x);
+    const eta = v > 1e-6 ? dist / v : 0;
+    return `Bay ${slot} riding belt · ${v.toFixed(2)} m/s · ${eta.toFixed(1)} s to window`;
+  }
+  return `Conveyor ready · ${state.beltSpeed.toFixed(2)} m/s`;
 }
 
 function updateOperatorGuide() {
@@ -1139,17 +1312,26 @@ function updateOperatorGuide() {
   ui.opsNow.textContent = guide.now;
   let nextText = guide.next;
   if (state.phase === 'DONE' && state.autoLoop) {
-    nextText = `Auto-Demo will start Bay ${state.autoNextSlot} shortly`;
+    nextText = `Auto-Demo will advance the next car for Bay ${state.stockSlot} (same side)`;
   } else if (state.phase === 'IDLE' && state.autoLoop) {
-    nextText = `Auto-Demo arming Bay ${state.autoNextSlot}…`;
+    nextText = `Auto-Demo arming Bay ${state.stockSlot} (same-side line feed)…`;
+  } else if (state.phase === 'ADVANCE_CAR') {
+    nextText = state.carAdvance?.stage === 'depart'
+      ? 'Fitted door departs with BIW; empty body arrives next'
+      : `Empty BIW arriving for Bay ${state.pendingPickSlot ?? state.stockSlot}`;
   }
   ui.opsNext.textContent = nextText;
 
   const blocks = [];
   if (state.phase === 'WAIT_CONVEYOR') {
-    blocks.push(`Door not yet at pick window — Bay ${state.activeSlot} still approaching on the belt`);
+    const dist = Math.max(0, STOCK_BAY_X[state.activeSlot] - state.doorPos[state.activeSlot].x);
+    const eta = beltVelocity() > 1e-6 ? dist / beltVelocity() : 0;
+    blocks.push(`Door not yet at pick window — Bay ${state.activeSlot} on belt (~${eta.toFixed(1)} s, v=${beltVelocity().toFixed(2)} m/s)`);
   }
-  if (isCycleBusy() && state.phase !== 'HOMING' && state.phase !== 'WAIT_CONVEYOR') {
+  if (state.phase === 'ADVANCE_CAR') {
+    blocks.push('Car line feed in progress — wait for the next BIW at station');
+  }
+  if (isCycleBusy() && state.phase !== 'HOMING' && state.phase !== 'WAIT_CONVEYOR' && state.phase !== 'ADVANCE_CAR') {
     blocks.push('Pick & Fit restart requires confirm — cycle already running');
   }
   if (state.fittedSlot === null) {
@@ -1595,6 +1777,9 @@ function updateDashboard(dt) {
   } else if (state.phase === 'WAIT_CONVEYOR') {
     ui.badge.textContent = 'WAIT BELT';
     ui.badge.className = 'badge badge-busy';
+  } else if (state.phase === 'ADVANCE_CAR') {
+    ui.badge.textContent = 'CAR FEED';
+    ui.badge.className = 'badge badge-busy';
   } else {
     ui.badge.textContent = 'ACTIVE';
     ui.badge.className = 'badge badge-run';
@@ -1641,11 +1826,13 @@ function tick(now) {
   lastTime = now;
   state.qPrev = state.q.slice();
 
-  if (state.phase !== 'IDLE' && state.phase !== 'DONE' && state.phase !== 'HOMING') {
+  if (state.phase !== 'IDLE' && state.phase !== 'DONE' && state.phase !== 'HOMING' && state.phase !== 'ADVANCE_CAR') {
     state.cycleTime += dt;
   }
 
-  if (state.segTraj) {
+  if (state.phase === 'ADVANCE_CAR') {
+    updateCarAdvance(dt);
+  } else if (state.segTraj) {
     state.segElapsed += dt;
     const u = state.segElapsed / state.segDuration;
     state.q = sampleTrajectory(state.segTraj, u);
@@ -1690,14 +1877,16 @@ function tick(now) {
       state.detail = `Door ${state.activeSlot} fitted & verified! Hinges seated & B-pillar latched.`;
       state.dwellTimer = 2.8;
     }
-  } else if (state.autoLoop && (state.phase === 'IDLE' || state.phase === 'DONE')) {
+  } else if (state.autoLoop && state.phase === 'DONE') {
     state.dwellTimer -= dt;
     if (state.dwellTimer <= 0) {
-      const next = state.autoNextSlot;
-      state.autoNextSlot = 1 - state.autoNextSlot;
-      ui.stockSlot.value = String(next);
-      state.stockSlot = next;
-      startCycle(next);
+      // Same-side line feed: advance next car body, then pick the selected bay again.
+      beginCarAdvance(state.stockSlot);
+    }
+  } else if (state.autoLoop && state.phase === 'IDLE') {
+    state.dwellTimer -= dt;
+    if (state.dwellTimer <= 0) {
+      startCycle(state.stockSlot);
     }
   }
 
