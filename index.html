@@ -84,6 +84,11 @@
             <div id="car-fit-state" class="bay-state">Empty</div>
           </div>
         </div>
+
+        <div class="conveyor-status-row" aria-live="polite">
+          <span class="ops-label">Belt</span>
+          <span id="conveyor-status" class="ops-value">Rack feed</span>
+        </div>
       </section>
 
       <section class="card controls-card" aria-labelledby="controls-heading">
@@ -121,6 +126,13 @@
         <p id="control-block-hint" class="control-hint control-block-hint" aria-live="polite"></p>
 
         <div class="form-grid">
+          <label for="feed-mode">Feed</label>
+          <select id="feed-mode" aria-describedby="feed-hint">
+            <option value="rack" selected>Rack (static bays)</option>
+            <option value="conveyor">Conveyor (line feed)</option>
+          </select>
+          <span id="feed-hint" class="sr-only">Choose static stock rack or continuous conveyor door feed.</span>
+
           <label for="stock-slot">Stock</label>
           <select id="stock-slot" aria-describedby="stock-hint">
             <option value="0">Bay 0: Blue Primer</option>
@@ -132,6 +144,12 @@
           <div class="slider-wrap">
             <input type="range" id="cycle-speed" min="0.4" max="2.0" step="0.05" value="1.0" aria-valuetext="1.00 times" />
             <span id="cycle-speed-val" aria-hidden="true">1.00x</span>
+          </div>
+
+          <label for="belt-speed">Belt</label>
+          <div class="slider-wrap" id="belt-speed-wrap">
+            <input type="range" id="belt-speed" min="0.10" max="0.55" step="0.01" value="0.28" aria-valuetext="0.28 meters per second" disabled />
+            <span id="belt-speed-val" aria-hidden="true">0.28 m/s</span>
           </div>
 
           <label for="car-x">Car X</label>

@@ -339,6 +339,16 @@ html, body {
   gap: 5px;
 }
 
+.conveyor-status-row {
+  display: grid;
+  grid-template-columns: 52px 1fr;
+  gap: 6px;
+  align-items: start;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
 .bay-card {
   background: #121820;
   border: 1px solid var(--border);

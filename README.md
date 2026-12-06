@@ -1,6 +1,6 @@
 # Automotive Door Pick-and-Fit Factory Robot (MuJoCo + MuJoCo Studio)
 
-A compact factory robotics cell that picks automotive doors from a two-bay line-side stock rack and fits them onto a car body-in-white.
+A compact factory robotics cell that picks automotive doors from a two-bay line-side stock rack (or a conveyor feed in the browser twin) and fits them onto a car body-in-white.
 
 Two ways to explore it:
 
@@ -24,10 +24,20 @@ Or deploy the static site (this repo includes `vercel.json`).
 Controls stay in the dashboard column so they never overlay the robot meshes.
 
 - **Operator Guide** — *Now* / *Next* / *Blocked* text tied to the live FSM phase
-- **Cycle progress** — step `N/14`, progress bar, and a compact sequence stepper
+- **Cycle progress** — step bar + compact sequence stepper (includes *Wait belt* when Conveyor feed is on)
 - **EOAT strip** — Vacuum · Clamps · Payload (which door is carried)
-- **Bay cards** — Bay 0 / Bay 1 / Car fit: *In rack*, *On EOAT*, *Fitted · latched|unlatched*
+- **Bay cards** — Bay 0 / Bay 1 / Car fit. Rack mode: *In rack* · Conveyor mode: *On belt* / *At window* · either mode: *On EOAT* / *Fitted · latched|unlatched*
+- **Belt status** — conveyor chip: approaching / at pick window / held on EOAT (Conveyor mode only)
 - **Telemetry** — phase detail, grip/mount state, fit errors, TCP kinematics (expand *Kinematics* / *Dimensions* as needed)
+
+### Feed modes (browser twin)
+
+| Mode | Behavior |
+| --- | --- |
+| **Rack** (default) | Doors sit in the two static stock cradles. Pick & Fit starts `PRE_PICK` immediately. |
+| **Conveyor** | Doors travel +X along a line-side belt to bay pick windows. The arm enters `WAIT_CONVEYOR` until the selected door is inside the window, then runs the normal pick-and-fit FSM. Belt pauses while a door is carried / fitted; Abort/Reset respawns doors upstream. |
+
+MuJoCo physics does **not** include a conveyor in this repo yet — Conveyor mode is browser-twin only.
 
 ### Controls
 
@@ -35,13 +45,14 @@ Controls stay in the dashboard column so they never overlay the robot meshes.
 | --- | --- |
 | **Auto-Demo Loop** | Alternates Bay 0 ↔ Bay 1 when idle/done |
 | **Pick & Fit** | Start (or confirm-restart) a cycle for the selected stock bay |
-| **Abort** | Stop auto-demo, restore both doors to stock, idle the arm (confirm) |
+| **Abort** | Stop auto-demo, restore doors (rack cradles or conveyor spawn), idle the arm (confirm) |
 | **Home** | Return arm to home; warns if a door is still on the EOAT |
 | **Latch / Unlatch** | After a fit is done — swing the door on A-pillar hinges |
-| **Reset** | Restore stock + idle (confirms if a cycle is active) |
-| **Stock / Speed / Car X·Y** | Bay selection, playback speed, car body offset |
+| **Reset** | Restore feed + idle (confirms if a cycle is active) |
+| **Feed** | Rack (static bays) or Conveyor (line feed) |
+| **Stock / Speed / Belt / Car X·Y** | Bay selection, playback speed, belt speed (Conveyor), car body offset |
 
-Mid-cycle, **Pick & Fit** becomes **Restart…** and asks for confirmation. **Latch** stays disabled until the cycle reaches Done/Idle with a fitted door.
+Mid-cycle, **Pick & Fit** becomes **Restart…** and asks for confirmation. **Latch** stays disabled until the cycle reaches Done/Idle with a fitted door. In Conveyor mode, starting Pick & Fit while the door is still approaching shows *Blocked: door not yet at pick window*.
 
 ### Keyboard shortcuts
 
@@ -58,11 +69,13 @@ Focus the page (not a text field), then:
 
 3D view: drag to orbit · scroll to zoom · right-drag to pan.
 
-### Pick-and-fit sequence (14 steps)
+### Pick-and-fit sequence
 
-`PRE_PICK` → `APPROACH_PICK` → `GRASP` → `LIFT_FROM_STOCK` → `RETRACT_FROM_STOCK` → `SWING_TO_CAR` → `PRE_FIT_ALIGN` → `INSERT_DOOR` → `SEAT_AND_LATCH` → `SEAT_SETTLE` → `RELEASE_AND_RETRACT` → `RETURN_HOME` → `VERIFY_SETTLED` → `DONE`
+Optional conveyor gate, then 14 motion steps:
 
-The browser twin mirrors this FSM with analytical IK; the Python controller drives the same stages under MuJoCo physics.
+`WAIT_CONVEYOR` (Conveyor feed only) → `PRE_PICK` → `APPROACH_PICK` → `GRASP` → `LIFT_FROM_STOCK` → `RETRACT_FROM_STOCK` → `SWING_TO_CAR` → `PRE_FIT_ALIGN` → `INSERT_DOOR` → `SEAT_AND_LATCH` → `SEAT_SETTLE` → `RELEASE_AND_RETRACT` → `RETURN_HOME` → `VERIFY_SETTLED` → `DONE`
+
+The browser twin mirrors this FSM with analytical IK; the Python controller drives the rack-fed stages under MuJoCo physics (no MJCF conveyor yet).
 
 ## System overview
 
