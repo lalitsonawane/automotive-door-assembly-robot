@@ -8,5 +8,6 @@
 | `docs/notes/2026-12-06-conveyor-door-feed.md` | same | Superseded mirror |
 | `README.md` (line continuity FSM) | [2026-12-06 — Automotive Door Robot — Conveyor line continuity](https://app.notion.com/p/42e89f54d2c281eaaaa9d5a69eecfed7) | DEPART/CLEAR/ARRIVE + scrolling belt |
 | `docs/notes/2026-12-06-conveyor-line-continuity.md` | same | Markdown mirror of the library entry |
+| `docs/notes/2026-12-06-conveyor-visual-bugs.md` | [2026-12-06 — Automotive Door Robot — Conveyor visual bugs](https://app.notion.com/p/42e89f54d2c281f5a5b6f61576788e28) | Belt paddles removed, door seating, grasp proof |
 
 Library data source: [Project Knowledge Library](https://app.notion.com/p/7cc641cb90c1408d9419894d90233c7b) (`collection://f0c83c93-62b6-4e7a-a0e3-3f6d687bc220`).

@@ -9,7 +9,7 @@ Fixed Conveyor mode so continuous line operation is obvious: the belt **visibly 
 ## Key decisions
 
 - Replace single `ADVANCE_CAR` with three operator-visible phases so departure / clear+spawn / arrive cannot read as `resetCell`.
-- Belt drive stays on during BIW transfer (chevron UV + paddles + rollers) — pause made the line look frozen/reset.
+- Belt drive stays on during BIW transfer (smooth rubber UV scroll + end pulleys) — pause made the line look frozen/reset. Mid-belt stripe paddles were later removed (they read as cargo); see `docs/notes/2026-12-06-conveyor-visual-bugs.md`.
 - Door pool keeps post-grasp upstream spawn; CLEAR only spawns if the mid-cycle door is missing. Fitted mesh recycles only after it rides off-camera with the departing BIW.
 - Visual identity: per-door `#N` badges + tint variants; per-body `BIW-NN` placard increments on arrive.
 - `WAIT_CONVEYOR` always entered after arrive (brief hold if door already at window) so the wait step stays on the stepper.

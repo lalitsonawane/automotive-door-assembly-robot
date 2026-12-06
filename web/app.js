@@ -13,8 +13,10 @@ const DOOR_MASS_KG = 6.5;
 
 // Line-side conveyor (browser twin): doors travel +X toward bay pick windows.
 const CONVEYOR_Y = STOCK_DOOR_Y - 0.02; // Slightly line-side of the stock face
-const CONVEYOR_DECK_Z = 0.455; // Top of belt — doors ride just above
-const CONVEYOR_DOOR_Z = STOCK_DOOR_Z; // Keep pick pose at stock Z
+const CONVEYOR_DECK_Z = 0.320; // Top of belt surface (doors sit on this)
+// Door mesh bottom is ~0.18 m below its origin (panel center at local z=-0.04, half-height 0.14).
+const DOOR_ORIGIN_ABOVE_SOLE = 0.22; // Clearance so soles sit on the deck, not through it
+const CONVEYOR_DOOR_Z = CONVEYOR_DECK_Z + DOOR_ORIGIN_ABOVE_SOLE;
 const CONVEYOR_SPAWN_X = [-2.05, -2.55]; // Far upstream so ride + WAIT_CONVEYOR stay visible
 const CONVEYOR_PICK_TOL = 0.030;
 const CONVEYOR_DEFAULT_SPEED = 0.28;
@@ -91,7 +93,7 @@ fillLight.position.set(-2.2, 2.0, -1.8);
 scene.add(fillLight);
 
 // Rotate worldRoot by -90 deg around X so interior uses exact MuJoCo (+X right, +Y back, +Z up).
-const worldRoot = new THREE.Group();
+const worldRoot = new THREE.Group(); worldRoot.name = 'worldRoot';
 worldRoot.rotation.x = -Math.PI / 2;
 scene.add(worldRoot);
 
@@ -230,7 +232,7 @@ j6Grp.position.set(0.08, 0, 0);
 j5Grp.add(j6Grp);
 addCylZ(j6Grp, 0.038, 0.012, [0.012, 0, 0], MAT.brushedAlu, [0, Math.PI / 2, 0]);
 
-const eoatGrp = new THREE.Group();
+const eoatGrp = new THREE.Group(); eoatGrp.name = 'eoat';
 eoatGrp.position.set(0.025, 0, 0);
 j6Grp.add(eoatGrp);
 addBox(eoatGrp, [0.014, 0.022, 0.078], [0.015, 0, 0], MAT.darkSteel);
@@ -278,7 +280,7 @@ STOCK_BAY_X.forEach((bx) => {
 });
 
 // --- Line-side conveyor (feeds doors +X toward bay pick windows) ---
-const conveyorGrp = new THREE.Group();
+const conveyorGrp = new THREE.Group(); conveyorGrp.name = 'conveyor';
 conveyorGrp.position.set(0, CONVEYOR_Y, 0);
 worldRoot.add(conveyorGrp);
 
@@ -287,24 +289,24 @@ function makeScrollingBeltTexture() {
   c.width = 512;
   c.height = 64;
   const ctx = c.getContext('2d');
-  ctx.fillStyle = '#141518';
+  // Smooth rubber — motion comes from UV scroll, not raised slat geometry.
+  const grad = ctx.createLinearGradient(0, 0, 0, 64);
+  grad.addColorStop(0, '#1c1f24');
+  grad.addColorStop(0.5, '#15171b');
+  grad.addColorStop(1, '#1c1f24');
+  ctx.fillStyle = grad;
   ctx.fillRect(0, 0, 512, 64);
+  // Soft center seam + faint transverse hash marks (flat paint; UV-scrolled for motion).
+  ctx.fillStyle = 'rgba(0,0,0,0.35)';
+  ctx.fillRect(0, 30, 512, 4);
+  ctx.fillStyle = 'rgba(255,255,255,0.04)';
   for (let i = 0; i < 16; i++) {
-    const x = i * 32;
-    ctx.fillStyle = i % 2 === 0 ? '#f2c214' : '#3d424c';
-    ctx.beginPath();
-    ctx.moveTo(x + 2, 32);
-    ctx.lineTo(x + 18, 6);
-    ctx.lineTo(x + 18, 58);
-    ctx.closePath();
-    ctx.fill();
-    ctx.fillStyle = '#f7e08a';
-    ctx.fillRect(x + 20, 10, 6, 44);
+    ctx.fillRect(i * 32 + 10, 8, 2, 48);
   }
   const tex = new THREE.CanvasTexture(c);
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(5.5, 1);
+  tex.repeat.set(4, 1);
   tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
 }
@@ -313,49 +315,46 @@ const beltScrollTexture = makeScrollingBeltTexture();
 const beltDeckMat = new THREE.MeshStandardMaterial({
   map: beltScrollTexture,
   color: 0xffffff,
-  metalness: 0.05,
-  roughness: 0.92,
+  metalness: 0.04,
+  roughness: 0.95,
 });
 
-// Long frame + deck (extends well past upstream spawn and both pick windows).
-addBox(conveyorGrp, [1.90, 0.17, 0.045], [-0.70, 0, CONVEYOR_DECK_Z - 0.055], MAT.darkSteel);
-const beltDeck = addBox(conveyorGrp, [1.86, 0.125, 0.010], [-0.70, 0, CONVEYOR_DECK_Z], beltDeckMat);
-// Side rails
-addBox(conveyorGrp, [1.86, 0.014, 0.040], [-0.70, 0.150, CONVEYOR_DECK_Z + 0.032], MAT.brushedAlu);
-addBox(conveyorGrp, [1.86, 0.014, 0.040], [-0.70, -0.150, CONVEYOR_DECK_Z + 0.032], MAT.brushedAlu);
+// Long frame under the belt (doors must not clip through the ride surface).
+addBox(conveyorGrp, [1.90, 0.16, 0.045], [-0.70, 0, CONVEYOR_DECK_Z - 0.060], MAT.darkSteel);
+// Full-width opaque deck body — nothing under-deck should read as cargo on the belt.
+addBox(conveyorGrp, [1.86, 0.138, 0.012], [-0.70, 0, CONVEYOR_DECK_Z - 0.010], MAT.rubberBlack);
+const beltSurface = new THREE.Mesh(new THREE.PlaneGeometry(3.72, 0.272), beltDeckMat);
+beltSurface.position.set(-0.70, 0, CONVEYOR_DECK_Z + 0.003);
+beltSurface.receiveShadow = true;
+conveyorGrp.add(beltSurface);
+// Side rails (clear of door soles) — keep markers off the ride surface
+addBox(conveyorGrp, [1.86, 0.012, 0.030], [-0.70, 0.155, CONVEYOR_DECK_Z + 0.030], MAT.brushedAlu);
+addBox(conveyorGrp, [1.86, 0.012, 0.030], [-0.70, -0.155, CONVEYOR_DECK_Z + 0.030], MAT.brushedAlu);
 // Legs
 for (const px of [-2.30, -1.50, -0.70, 0.10, 0.85]) {
-  addBox(conveyorGrp, [0.035, 0.04, CONVEYOR_DECK_Z * 0.5], [px, 0.12, CONVEYOR_DECK_Z * 0.5], MAT.darkSteel);
-  addBox(conveyorGrp, [0.035, 0.04, CONVEYOR_DECK_Z * 0.5], [px, -0.12, CONVEYOR_DECK_Z * 0.5], MAT.darkSteel);
+  addBox(conveyorGrp, [0.035, 0.04, CONVEYOR_DECK_Z * 0.45], [px, 0.12, CONVEYOR_DECK_Z * 0.45], MAT.darkSteel);
+  addBox(conveyorGrp, [0.035, 0.04, CONVEYOR_DECK_Z * 0.45], [px, -0.12, CONVEYOR_DECK_Z * 0.45], MAT.darkSteel);
 }
-// Drive / idler rollers (protrude past rails; animated while belt runs)
+// End pulleys only — mostly under the deck so they don't read as mid-belt cargo.
 const conveyorRollers = [];
-const rollerMarkMat = new THREE.MeshStandardMaterial({ color: 0xf2c214, metalness: 0.2, roughness: 0.45 });
-for (let i = 0; i < 12; i++) {
-  const px = -2.40 + i * 0.32;
-  const roller = addCylZ(conveyorGrp, 0.042, 0.155, [px, 0, CONVEYOR_DECK_Z - 0.028], MAT.brushedAlu, [Math.PI / 2, 0, 0]);
-  // High-contrast tick so rotation is obvious at a glance.
-  const tick = addBox(roller, [0.006, 0.044, 0.006], [0, 0.038, 0], rollerMarkMat);
-  void tick;
+const rollerRadius = 0.040;
+for (const px of [-2.52, 1.05]) {
+  const rollerGeo = new THREE.CylinderGeometry(rollerRadius, rollerRadius, 0.250, 20);
+  const roller = new THREE.Mesh(rollerGeo, MAT.brushedAlu);
+  roller.position.set(px, 0, CONVEYOR_DECK_Z - rollerRadius + 0.004);
+  roller.castShadow = true;
+  roller.receiveShadow = true;
+  conveyorGrp.add(roller);
   conveyorRollers.push(roller);
 }
-// Upstream feed hood + pick-window markers
-addBox(conveyorGrp, [0.10, 0.18, 0.11], [-2.55, 0, CONVEYOR_DECK_Z + 0.09], MAT.safetyYellow);
+// Upstream feed hood + pick-window side posts (off the ride surface).
+addBox(conveyorGrp, [0.08, 0.16, 0.09], [-2.55, 0, CONVEYOR_DECK_Z + 0.10], MAT.safetyYellow);
 STOCK_BAY_X.forEach((bx, idx) => {
-  addBox(conveyorGrp, [0.055, 0.02, 0.055], [bx, 0.155, CONVEYOR_DECK_Z + 0.07], MAT.safetyYellow);
-  addBox(conveyorGrp, [0.012, 0.10, 0.05], [bx, 0.08, CONVEYOR_DECK_Z + 0.09], idx === 0 ? MAT.doorBlue : MAT.doorCrimson);
-  // Floor chevron at window (raised slightly to avoid z-fight with scrolling deck)
-  addBox(conveyorGrp, [0.05, 0.12, 0.004], [bx, 0, CONVEYOR_DECK_Z + 0.018], MAT.safetyYellow);
+  // Markers sit on the OUTBOARD rail only — never on the belt deck.
+  addBox(conveyorGrp, [0.035, 0.014, 0.04], [bx, 0.178, CONVEYOR_DECK_Z + 0.055], MAT.safetyYellow);
+  addBox(conveyorGrp, [0.012, 0.012, 0.035], [bx, 0.178, CONVEYOR_DECK_Z + 0.10], idx === 0 ? MAT.doorBlue : MAT.doorCrimson);
 });
-// Tall scrolling stripe paddles (extra motion cue above the textured deck)
-const beltStripes = [];
-const stripeHiMat = new THREE.MeshStandardMaterial({ color: 0xffe566, metalness: 0.08, roughness: 0.40, emissive: 0x665500, emissiveIntensity: 0.25 });
-for (let i = 0; i < 16; i++) {
-  const stripe = addBox(conveyorGrp, [0.028, 0.10, 0.012], [-2.45 + i * 0.30, 0, CONVEYOR_DECK_Z + 0.022], stripeHiMat);
-  beltStripes.push(stripe);
-}
 conveyorGrp.visible = false;
-void beltDeck;
 
 function makeIdBadgeTexture(label, bg = '#0d1118', fg = '#f5f7fa') {
   const c = document.createElement('canvas');
@@ -364,8 +363,9 @@ function makeIdBadgeTexture(label, bg = '#0d1118', fg = '#f5f7fa') {
   const ctx = c.getContext('2d');
   ctx.fillStyle = bg;
   ctx.fillRect(0, 0, 160, 80);
-  ctx.strokeStyle = '#f2c214';
-  ctx.lineWidth = 6;
+  // Cool steel border — avoid safety-yellow so badges don't read as belt cargo.
+  ctx.strokeStyle = '#7f8ea3';
+  ctx.lineWidth = 5;
   ctx.strokeRect(4, 4, 152, 72);
   ctx.fillStyle = fg;
   ctx.font = 'bold 44px sans-serif';
@@ -391,13 +391,13 @@ function buildDoor(paintMat, doorId) {
   addCylZ(grp, 0.007, 0.016, [0.252, 0, 0.03], MAT.brushedAlu);
   addCylZ(grp, 0.007, 0.016, [0.252, 0, -0.11], MAT.brushedAlu);
   addCylZ(grp, 0.006, 0.010, [-0.248, 0, -0.03], MAT.brushedAlu, [0, Math.PI / 2, 0]);
-  // Large outer-face ID so successive pool doors are visually distinct.
+  // Small ID decal on the outer (−Y) skin (reads as paint, not a separate block).
   const badge = new THREE.Mesh(
-    new THREE.PlaneGeometry(0.16, 0.08),
-    new THREE.MeshBasicMaterial({ map: makeIdBadgeTexture(`#${doorId}`), toneMapped: false })
+    new THREE.PlaneGeometry(0.09, 0.036),
+    new THREE.MeshBasicMaterial({ map: makeIdBadgeTexture(`#${doorId}`), toneMapped: false, side: THREE.DoubleSide })
   );
-  badge.position.set(0, -0.024, 0.02);
-  badge.rotation.x = Math.PI; // Face outward (−Y stock face)
+  badge.position.set(0, -0.0235, 0.015);
+  badge.rotation.set(Math.PI / 2, 0, 0); // Plane normal +Z → −Y (outer stock face)
   grp.add(badge);
   return grp;
 }
@@ -857,21 +857,12 @@ function conveyorBeltRunning() {
 function updateBeltVisuals(dt, running) {
   const v = running ? beltVelocity() : 0;
   state.beltTravel += v * dt;
-  // Scrolling chevron UV on the deck — strongest continuous motion cue.
+  // Scrolling chevron UV on the deck — continuous motion cue (no cargo paddles).
   beltScrollTexture.offset.x = (state.beltTravel * 0.55) % 1;
   beltScrollTexture.needsUpdate = true;
-  const stripePitch = 0.30;
-  const stripeOrigin = -2.45;
-  const beltMaxX = 1.05;
-  for (let i = 0; i < beltStripes.length; i++) {
-    let x = stripeOrigin + i * stripePitch + (state.beltTravel % stripePitch);
-    while (x > beltMaxX) x -= stripePitch * beltStripes.length;
-    while (x < stripeOrigin - stripePitch) x += stripePitch * beltStripes.length;
-    beltStripes[i].position.x = x;
-  }
-  const omega = v / 0.042; // roller radius ≈ 42 mm
+  const omega = v / rollerRadius; // matching under-deck roller radius
   for (const roller of conveyorRollers) {
-    roller.rotation.x += omega * dt;
+    roller.rotation.y += omega * dt;
   }
 }
 
@@ -1150,8 +1141,10 @@ function startCycle(slot) {
 
 function getStockPickup(slot) {
   const bx = STOCK_BAY_X[slot];
+  // Conveyor doors sit on the belt deck; rack doors stay at cradle height.
+  const z = state.feedMode === 'conveyor' ? CONVEYOR_DOOR_Z : STOCK_DOOR_Z;
   return {
-    pos: new THREE.Vector3(bx, STOCK_DOOR_Y + 0.030, STOCK_DOOR_Z),
+    pos: new THREE.Vector3(bx, STOCK_DOOR_Y + 0.030, z),
     xDir: new THREE.Vector3(0, -1, 0),
     zDir: new THREE.Vector3(0, 0, 1),
   };

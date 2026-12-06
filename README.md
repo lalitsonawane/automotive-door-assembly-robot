@@ -44,7 +44,7 @@ MuJoCo physics does **not** include a conveyor or car-line drive yet — kinetic
 | Quantity | Model |
 | --- | --- |
 | Belt velocity | Constant `v_belt = beltSpeed × speedScale` (m/s) along **+X** while the drive runs |
-| Belt visuals | Scrolling chevron UV on the deck + tall stripe paddles + marked rollers (continuous while Conveyor mode is on) |
+| Belt visuals | Smooth rubber deck with scrolling UV + end pulleys (continuous while Conveyor mode is on; no mid-belt cargo paddles) |
 | Door on belt | `ẋ = v_belt` (no slip). Pose `(x, stock Y, pick Z)`. Each pool door has a `#N` badge + tint variant |
 | Pick window | When `x ≥ pickX − tol`, clamp `x = pickX`, hold `v_rel = 0`, set `doorReady` |
 | Grasp | Belt instance → EOAT; a **new pool door** spawns upstream immediately (not the same mesh) |
