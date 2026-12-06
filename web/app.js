@@ -325,8 +325,49 @@ function buildDoor(paintMat) {
   return grp;
 }
 
-const doors = [buildDoor(MAT.doorBlue), buildDoor(MAT.doorCrimson)];
-doors.forEach((d) => worldRoot.add(d));
+// Per-lane door pools: belt can feed a NEW instance after each grasp instead of
+// recycling the single mesh that is already on the EOAT / car.
+const DOOR_POOL_PER_LANE = 4;
+const DOOR_PAINT = [MAT.doorBlue, MAT.doorCrimson];
+/** @type {{ id: number, lane: number, mesh: THREE.Group, status: 'free'|'belt'|'eoat'|'fitted'|'rack', pos: THREE.Vector3, quat: THREE.Quaternion, heldAtWindow: boolean, ready: boolean }[]} */
+const doorPool = [];
+let doorIdSeq = 0;
+for (let lane = 0; lane < 2; lane++) {
+  for (let n = 0; n < DOOR_POOL_PER_LANE; n++) {
+    const mesh = buildDoor(DOOR_PAINT[lane]);
+    mesh.visible = false;
+    worldRoot.add(mesh);
+    doorPool.push({
+      id: doorIdSeq++,
+      lane,
+      mesh,
+      status: 'free',
+      pos: new THREE.Vector3(),
+      quat: new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), Math.PI),
+      heldAtWindow: false,
+      ready: false,
+    });
+  }
+}
+
+function doorsForLane(lane) {
+  return doorPool.filter((d) => d.lane === lane);
+}
+function findDoor(status, lane = null) {
+  return doorPool.find((d) => d.status === status && (lane === null || d.lane === lane)) || null;
+}
+function acquireFreeDoor(lane) {
+  return doorPool.find((d) => d.lane === lane && d.status === 'free') || null;
+}
+function releaseDoorToPool(door) {
+  if (!door) return;
+  door.status = 'free';
+  door.heldAtWindow = false;
+  door.ready = false;
+  door.mesh.visible = false;
+}
+// Legacy alias: lane-primary mesh accessors used by rack mode / telemetry mirrors.
+const doors = [null, null]; // filled by placeDoorOnRack / spawn — points at active lane meshes
 
 // --- Car Body-in-White ---
 const carGrp = new THREE.Group();
@@ -557,6 +598,9 @@ const state = {
   carLineX: 0.0, // BIW station offset along cell X (line feed)
   carAdvance: null, // { stage, t, dur, nextSlot } | null
   pendingPickSlot: null,
+  eoatDoorId: null,
+  fittedDoorId: null,
+  beltDoorId: [null, null], // current head-of-line door instance per lane
 
   q: HOME_Q.slice(),
   qPrev: HOME_Q.slice(),
@@ -580,6 +624,7 @@ const state = {
   segDuration: 1.0,
   segElapsed: 0.0,
 
+  // Lane mirrors for IK / telemetry (track the pick-target or carried/fitted door for that bay).
   doorPos: [
     new THREE.Vector3(STOCK_BAY_X[0], STOCK_DOOR_Y, STOCK_DOOR_Z),
     new THREE.Vector3(STOCK_BAY_X[1], STOCK_DOOR_Y, STOCK_DOOR_Z),
@@ -595,41 +640,102 @@ function carWorldX() {
   return state.carXOffset + state.carLineX;
 }
 
+function doorById(id) {
+  return id == null ? null : doorPool.find((d) => d.id === id) || null;
+}
+
+function syncLaneFlags(slot) {
+  const belt = doorById(state.beltDoorId[slot]);
+  state.doorOnBelt[slot] = !!(belt && belt.status === 'belt');
+  state.doorReady[slot] = !!(belt && belt.ready);
+  state.doorHeldAtWindow[slot] = !!(belt && belt.heldAtWindow);
+  if (belt && belt.status === 'belt') {
+    state.doorPos[slot].copy(belt.pos);
+    state.doorQuat[slot].copy(belt.quat);
+  }
+}
+
 function syncDoorMeshes() {
-  for (let i = 0; i < 2; i++) {
-    doors[i].position.copy(state.doorPos[i]);
-    doors[i].quaternion.copy(state.doorQuat[i]);
-    doors[i].visible = true;
+  for (const d of doorPool) {
+    if (d.status === 'free') {
+      d.mesh.visible = false;
+      continue;
+    }
+    d.mesh.visible = true;
+    d.mesh.position.copy(d.pos);
+    d.mesh.quaternion.copy(d.quat);
   }
   carGrp.position.set(carWorldX(), CAR_BASE_Y + state.carYOffset, 0);
   const onConveyor = state.feedMode === 'conveyor';
   conveyorGrp.visible = onConveyor;
-  // Hide static rack cradles in conveyor mode so the belt reads clearly.
   rackGrp.visible = !onConveyor;
 }
 
-function placeDoorOnRack(slot) {
-  state.doorOnBelt[slot] = false;
-  state.doorReady[slot] = false;
-  state.doorHeldAtWindow[slot] = false;
-  state.doorPos[slot].set(STOCK_BAY_X[slot], STOCK_DOOR_Y, STOCK_DOOR_Z);
-  state.doorQuat[slot].setFromAxisAngle(new THREE.Vector3(0, 0, 1), Math.PI);
-  doors[slot].visible = true;
+function clearAllDoorsToPool() {
+  for (const d of doorPool) releaseDoorToPool(d);
+  state.beltDoorId = [null, null];
+  state.eoatDoorId = null;
+  state.fittedDoorId = null;
 }
 
-function spawnDoorOnConveyor(slot) {
-  // Kinematic spawn: door appears upstream with belt velocity (no slip relative to belt).
-  state.doorOnBelt[slot] = true;
-  state.doorReady[slot] = false;
+function placeDoorOnRack(slot) {
+  // Rack mode: one parked instance per bay cradle.
+  for (const d of doorsForLane(slot)) {
+    if (d.status === 'belt' || d.status === 'rack') releaseDoorToPool(d);
+  }
+  if (state.beltDoorId[slot] != null) state.beltDoorId[slot] = null;
+  let door = acquireFreeDoor(slot);
+  if (!door) door = doorsForLane(slot)[0];
+  door.status = 'rack';
+  door.heldAtWindow = false;
+  door.ready = true;
+  door.pos.set(STOCK_BAY_X[slot], STOCK_DOOR_Y, STOCK_DOOR_Z);
+  door.quat.setFromAxisAngle(new THREE.Vector3(0, 0, 1), Math.PI);
+  door.mesh.visible = true;
+  state.beltDoorId[slot] = null;
+  state.doorOnBelt[slot] = false;
+  state.doorReady[slot] = true;
   state.doorHeldAtWindow[slot] = false;
-  state.doorPos[slot].set(CONVEYOR_SPAWN_X[slot], STOCK_DOOR_Y, CONVEYOR_DOOR_Z);
-  state.doorQuat[slot].setFromAxisAngle(new THREE.Vector3(0, 0, 1), Math.PI);
-  doors[slot].visible = true;
+  state.doorPos[slot].copy(door.pos);
+  state.doorQuat[slot].copy(door.quat);
+  doors[slot] = door.mesh;
+}
+
+function spawnDoorOnConveyor(slot, { forceNew = false } = {}) {
+  // Kinematic spawn of a distinct pool instance upstream (does not reuse EOAT/fitted meshes).
+  const existing = doorById(state.beltDoorId[slot]);
+  if (existing && existing.status === 'belt' && !forceNew) {
+    syncLaneFlags(slot);
+    return existing;
+  }
+  if (existing && existing.status === 'belt' && forceNew) {
+    // Keep existing; caller wants an additional door — only one head-of-line per lane.
+    syncLaneFlags(slot);
+    return existing;
+  }
+
+  const door = acquireFreeDoor(slot);
+  if (!door) {
+    console.warn(`[conveyor] door pool exhausted for lane ${slot}`);
+    syncLaneFlags(slot);
+    return null;
+  }
+  door.status = 'belt';
+  door.heldAtWindow = false;
+  door.ready = false;
+  door.pos.set(CONVEYOR_SPAWN_X[slot], STOCK_DOOR_Y, CONVEYOR_DOOR_Z);
+  door.quat.setFromAxisAngle(new THREE.Vector3(0, 0, 1), Math.PI);
+  door.mesh.visible = true;
+  state.beltDoorId[slot] = door.id;
+  doors[slot] = door.mesh;
+  syncLaneFlags(slot);
+  return door;
 }
 
 function isDoorReady(slot) {
   if (state.feedMode !== 'conveyor') return true;
-  return state.doorReady[slot] === true;
+  const belt = doorById(state.beltDoorId[slot]);
+  return !!(belt && belt.status === 'belt' && belt.ready);
 }
 
 function beltVelocity() {
@@ -637,12 +743,11 @@ function beltVelocity() {
 }
 
 function conveyorBeltRunning() {
-  // Belt runs whenever conveyor mode is on, except while any door is held mid-carry
-  // after grasp through seat — other lane can still crawl if not vacuum-owned.
-  // Whole-belt pause only while vacuum carries (shared drive).
-  if (state.vacuumOn) return false;
+  // Belt keeps driving while a door is carried so the NEXT spawned door can approach.
+  // Pause only during car-body transfer (line clear).
+  if (state.feedMode !== 'conveyor') return false;
   if (state.phase === 'ADVANCE_CAR') return false;
-  return state.feedMode === 'conveyor';
+  return true;
 }
 
 function updateBeltVisuals(dt, running) {
@@ -664,8 +769,8 @@ function updateBeltVisuals(dt, running) {
 /**
  * Conveyor kinematics (browser twin — rigid kinematic drive, not MuJoCo contacts):
  *   x_door' = v_belt  while on belt and not held at window
- *   at pick window (|x - pickX| <= tol): clamp, v=0, doorReady=true (hold for pick)
- *   after grasp: door leaves belt (EOAT attachment wins); spawn next when mesh free
+ *   at pick window: clamp, v_rel=0, ready/held
+ *   after grasp: EOAT owns that instance; a NEW pool door spawns upstream immediately
  * Arrival time from spawn ≈ (pickX - spawnX) / v_belt
  */
 function updateConveyor(dt) {
@@ -684,49 +789,48 @@ function updateConveyor(dt) {
     && state.phase !== 'ADVANCE_CAR';
 
   for (let slot = 0; slot < 2; slot++) {
-    if (state.fittedSlot === slot) continue;
-    if (state.vacuumOn && state.activeSlot === slot) continue;
-
-    // Respawn when the door mesh is free (after car advance cleared a fitted door).
-    if (!state.doorOnBelt[slot] && !state.vacuumOn) {
+    // Ensure each lane has a head-of-line belt door (even while EOAT/fitted hold other instances).
+    if (!doorById(state.beltDoorId[slot]) || doorById(state.beltDoorId[slot]).status !== 'belt') {
       spawnDoorOnConveyor(slot);
     }
-    if (!state.doorOnBelt[slot]) continue;
+    const belt = doorById(state.beltDoorId[slot]);
+    if (!belt || belt.status !== 'belt') continue;
 
     const pickX = STOCK_BAY_X[slot];
 
-    // Once PRE_PICK+ owns this slot, pin at window (arm approach target).
-    if (pickingCommitted && state.activeSlot === slot) {
-      state.doorPos[slot].set(pickX, STOCK_DOOR_Y, CONVEYOR_DOOR_Z);
-      state.doorQuat[slot].setFromAxisAngle(new THREE.Vector3(0, 0, 1), Math.PI);
-      state.doorReady[slot] = true;
-      state.doorHeldAtWindow[slot] = true;
+    // Pin the door being picked once the arm has committed (PRE_PICK+).
+    if (pickingCommitted && state.activeSlot === slot && state.eoatDoorId == null) {
+      belt.pos.set(pickX, STOCK_DOOR_Y, CONVEYOR_DOOR_Z);
+      belt.quat.setFromAxisAngle(new THREE.Vector3(0, 0, 1), Math.PI);
+      belt.ready = true;
+      belt.heldAtWindow = true;
+      syncLaneFlags(slot);
       continue;
     }
 
-    // Hold at window: zero relative velocity until grasp.
-    if (state.doorHeldAtWindow[slot]) {
-      state.doorPos[slot].set(pickX, STOCK_DOOR_Y, CONVEYOR_DOOR_Z);
-      state.doorReady[slot] = true;
+    if (belt.heldAtWindow) {
+      belt.pos.set(pickX, STOCK_DOOR_Y, CONVEYOR_DOOR_Z);
+      belt.ready = true;
+      syncLaneFlags(slot);
       continue;
     }
 
-    let x = state.doorPos[slot].x;
+    let x = belt.pos.x;
     if (running) {
-      // Constant belt velocity along +X (kinematic ride, no slip).
       x += v * dt;
       if (x >= pickX - CONVEYOR_PICK_TOL) {
         x = pickX;
-        state.doorHeldAtWindow[slot] = true;
-        state.doorReady[slot] = true;
+        belt.heldAtWindow = true;
+        belt.ready = true;
       } else {
-        state.doorReady[slot] = false;
+        belt.ready = false;
       }
     } else {
-      state.doorReady[slot] = Math.abs(x - pickX) <= CONVEYOR_PICK_TOL;
+      belt.ready = Math.abs(x - pickX) <= CONVEYOR_PICK_TOL;
     }
-    state.doorPos[slot].set(x, STOCK_DOOR_Y, CONVEYOR_DOOR_Z);
-    state.doorQuat[slot].setFromAxisAngle(new THREE.Vector3(0, 0, 1), Math.PI);
+    belt.pos.set(x, STOCK_DOOR_Y, CONVEYOR_DOOR_Z);
+    belt.quat.setFromAxisAngle(new THREE.Vector3(0, 0, 1), Math.PI);
+    syncLaneFlags(slot);
   }
 }
 
@@ -754,17 +858,23 @@ function updateCarAdvance(dt) {
 
   if (adv.stage === 'depart') {
     state.carLineX = THREE.MathUtils.lerp(0, CAR_LINE_DEPART_X, ease);
-    // Fitted door rides the departing BIW (updateDoorAttachment uses carLineX via getCarTarget).
     if (u >= 1) {
-      const leftSlot = state.fittedSlot;
+      // Recycle the fitted instance into the pool — belt already has a newer door from post-grasp spawn.
+      const fitted = doorById(state.fittedDoorId);
+      releaseDoorToPool(fitted);
+      state.fittedDoorId = null;
       state.fittedSlot = null;
       state.hingeEngaged = false;
       state.latchEngaged = false;
       state.fitVerified = false;
       state.swingAngle = 0;
-      if (leftSlot !== null) {
-        if (state.feedMode === 'conveyor') spawnDoorOnConveyor(leftSlot);
-        else placeDoorOnRack(leftSlot);
+      const next = state.pendingPickSlot ?? state.stockSlot;
+      if (state.feedMode === 'conveyor') {
+        if (!doorById(state.beltDoorId[next]) || doorById(state.beltDoorId[next]).status !== 'belt') {
+          spawnDoorOnConveyor(next);
+        }
+      } else if (next != null) {
+        placeDoorOnRack(next);
       }
       state.carLineX = CAR_LINE_ARRIVE_X;
       adv.stage = 'arrive';
@@ -795,7 +905,7 @@ function resetCell(keepCompleted = true) {
   state.clampNorm = 0;
   state.phase = 'IDLE';
   state.detail = state.feedMode === 'conveyor'
-    ? 'Conveyor mode — doors ride the belt to pick windows.'
+    ? 'Conveyor mode — doors ride the belt; each grasp releases a new upstream door.'
     : 'Ready to pick door from stock.';
   state.vacuumOn = false;
   state.clampClosed = false;
@@ -811,9 +921,12 @@ function resetCell(keepCompleted = true) {
   state.carAdvance = null;
   state.pendingPickSlot = null;
   state.beltTravel = 0;
+  state.eoatDoorId = null;
+  state.fittedDoorId = null;
   state.dwellTimer = state.autoLoop ? 0.6 : 0.0;
   state.completedCycles = keepCompleted ? prevCount : 0;
 
+  clearAllDoorsToPool();
   if (state.feedMode === 'conveyor') {
     spawnDoorOnConveyor(0);
     spawnDoorOnConveyor(1);
@@ -857,11 +970,15 @@ function startCycle(slot) {
   state.segTraj = null;
 
   if (state.feedMode === 'conveyor' && !isDoorReady(slot)) {
-    if (!state.doorOnBelt[slot]) spawnDoorOnConveyor(slot);
+    if (!doorById(state.beltDoorId[slot]) || doorById(state.beltDoorId[slot]).status !== 'belt') {
+      spawnDoorOnConveyor(slot);
+    }
     state.phase = 'WAIT_CONVEYOR';
-    const dist = Math.max(0, STOCK_BAY_X[slot] - state.doorPos[slot].x);
+    const belt = doorById(state.beltDoorId[slot]);
+    const x = belt ? belt.pos.x : CONVEYOR_SPAWN_X[slot];
+    const dist = Math.max(0, STOCK_BAY_X[slot] - x);
     const eta = beltVelocity() > 1e-6 ? dist / beltVelocity() : 0;
-    state.detail = `Waiting for Bay ${slot} door — belt ${beltVelocity().toFixed(2)} m/s, ~${eta.toFixed(1)} s to pick window.`;
+    state.detail = `Waiting for Bay ${slot} door #${belt?.id ?? '?'} — belt ${beltVelocity().toFixed(2)} m/s, ~${eta.toFixed(1)} s to pick window.`;
     return;
   }
   enterPrePick();
@@ -910,10 +1027,23 @@ function enterGrasp() {
   state.detail = `Vacuum ON + clamp jaws closed on door ${state.activeSlot}.`;
   state.clampClosed = true;
   state.vacuumOn = true;
-  // Door leaves the belt: kinematic ownership transfers to EOAT.
-  state.doorOnBelt[state.activeSlot] = false;
-  state.doorReady[state.activeSlot] = false;
-  state.doorHeldAtWindow[state.activeSlot] = false;
+  // Transfer the belt head instance to EOAT, then immediately spawn a NEW door upstream.
+  const slot = state.activeSlot;
+  const picked = doorById(state.beltDoorId[slot]);
+  if (picked && picked.status === 'belt') {
+    picked.status = 'eoat';
+    picked.heldAtWindow = false;
+    picked.ready = false;
+    state.eoatDoorId = picked.id;
+    state.beltDoorId[slot] = null;
+  }
+  state.doorOnBelt[slot] = false;
+  state.doorReady[slot] = false;
+  state.doorHeldAtWindow[slot] = false;
+  if (state.feedMode === 'conveyor') {
+    const next = spawnDoorOnConveyor(slot);
+    state.detail = `Vacuum ON on door #${state.eoatDoorId} (Bay ${slot}). New door #${next?.id ?? '?'} released upstream on the belt.`;
+  }
   state.segTraj = null;
   state.dwellTimer = 0.35 / state.speedScale;
 }
@@ -992,6 +1122,14 @@ function enterReleaseAndRetract() {
   state.fittedSlot = state.activeSlot;
   state.vacuumOn = false;
   state.clampClosed = false;
+  const carried = doorById(state.eoatDoorId);
+  if (carried) {
+    carried.status = 'fitted';
+    state.fittedDoorId = carried.id;
+    state.doorPos[state.activeSlot].copy(carried.pos);
+    state.doorQuat[state.activeSlot].copy(carried.quat);
+  }
+  state.eoatDoorId = null;
   const fk = forwardKinematics(state.q);
   const target = fk.pos.clone().add(new THREE.Vector3(0, -0.22, 0));
   const pts = makeCartesianLine(state.q, fk.pos, target, new THREE.Vector3(0, 1, 0), new THREE.Vector3(0, 0, 1), 16, fk.pos.x);
@@ -1014,27 +1152,31 @@ function sampleTrajectory(pts, u) {
 }
 
 function updateDoorAttachment() {
-  const s = state.activeSlot;
-  if (state.vacuumOn) {
+  const eoat = doorById(state.eoatDoorId);
+  if (state.vacuumOn && eoat) {
     // EOAT suction site holds door pickup site (at [0, -0.030, 0] in door frame, rotated +90 deg Z).
     const fk = forwardKinematics(state.q);
-    // In door local frame, pickup_site x_axis = +Y_door, z_axis = +Z_door -> R_door_to_site = Rz(+90).
-    // Therefore R_world_door = R_world_site * Rz(-90).
     const RzNeg90 = new THREE.Matrix4().makeRotationZ(-Math.PI / 2);
     const Rdoor = new THREE.Matrix4().multiplyMatrices(fk.R_ee, RzNeg90);
-    state.doorQuat[s].setFromRotationMatrix(Rdoor);
-    // Door origin relative to pickup site is +0.030 along -Y_door (i.e. +0.030 along +X_site!).
+    eoat.quat.setFromRotationMatrix(Rdoor);
     const offset = fk.xAxis.clone().multiplyScalar(0.030);
-    state.doorPos[s].copy(fk.pos).add(offset);
-  } else if (state.fittedSlot === s) {
-    // Door sits on car body hinges at (carX + 0.252, carY - 0.34, 0.48), free to swing if unlatched!
+    eoat.pos.copy(fk.pos).add(offset);
+    state.doorPos[eoat.lane].copy(eoat.pos);
+    state.doorQuat[eoat.lane].copy(eoat.quat);
+    return;
+  }
+
+  const fitted = doorById(state.fittedDoorId);
+  if (fitted && state.fittedSlot === fitted.lane) {
     const carT = getCarTarget();
-    const targetAngle = state.unlatched ? -0.82 : 0.0; // Swing outward ~47 deg around A-pillar hinge!
+    const targetAngle = state.unlatched ? -0.82 : 0.0;
     state.swingAngle += (targetAngle - state.swingAngle) * 0.10;
     const pivot = new THREE.Vector3(carT.x + 0.252, carT.y, carT.z);
     const rel = new THREE.Vector3(-0.252, 0, 0).applyAxisAngle(new THREE.Vector3(0, 0, 1), state.swingAngle);
-    state.doorPos[s].copy(pivot).add(rel);
-    state.doorQuat[s].setFromAxisAngle(new THREE.Vector3(0, 0, 1), state.swingAngle);
+    fitted.pos.copy(pivot).add(rel);
+    fitted.quat.setFromAxisAngle(new THREE.Vector3(0, 0, 1), state.swingAngle);
+    state.doorPos[fitted.lane].copy(fitted.pos);
+    state.doorQuat[fitted.lane].copy(fitted.quat);
   }
 }
 
@@ -1273,16 +1415,21 @@ ui.confirmYes.addEventListener('click', () => {
 });
 
 function bayStatus(slot) {
-  if (state.vacuumOn && state.activeSlot === slot) return { text: 'On EOAT', cls: 'bay-carried' };
-  if (state.fittedSlot === slot) {
+  const eoat = doorById(state.eoatDoorId);
+  if (eoat && eoat.lane === slot) {
+    return { text: `On EOAT (#${eoat.id})`, cls: 'bay-carried' };
+  }
+  if (state.fittedSlot === slot && doorById(state.fittedDoorId)) {
+    const id = state.fittedDoorId;
     return {
-      text: state.unlatched ? 'Fitted · unlatched' : 'Fitted · latched',
+      text: state.unlatched ? `Fitted · unlatched (#${id})` : `Fitted · latched (#${id})`,
       cls: state.unlatched ? 'bay-unlatched' : 'bay-fitted',
     };
   }
   if (state.feedMode === 'conveyor') {
-    if (state.doorReady[slot]) return { text: 'At window', cls: 'bay-fitted' };
-    if (state.doorOnBelt[slot]) return { text: 'On belt', cls: 'bay-carried' };
+    const belt = doorById(state.beltDoorId[slot]);
+    if (belt?.ready) return { text: `At window (#${belt.id})`, cls: 'bay-fitted' };
+    if (belt) return { text: `On belt (#${belt.id})`, cls: 'bay-carried' };
     return { text: 'Spawning…', cls: 'bay-stock' };
   }
   return { text: 'In rack', cls: 'bay-stock' };
@@ -1295,14 +1442,21 @@ function conveyorStatusText() {
   }
   const slot = state.stockSlot;
   const v = beltVelocity();
-  if (state.vacuumOn && state.activeSlot === slot) return `Bay ${slot} held on EOAT · belt paused`;
-  if (state.doorHeldAtWindow[slot] || state.doorReady[slot]) {
-    return `Bay ${slot} held at window · v=0 (was ${state.beltSpeed.toFixed(2)} m/s)`;
-  }
-  if (state.doorOnBelt[slot]) {
-    const dist = Math.max(0, STOCK_BAY_X[slot] - state.doorPos[slot].x);
+  const eoat = doorById(state.eoatDoorId);
+  const belt = doorById(state.beltDoorId[slot]);
+  if (eoat && eoat.lane === slot && belt) {
+    const dist = Math.max(0, STOCK_BAY_X[slot] - belt.pos.x);
     const eta = v > 1e-6 ? dist / v : 0;
-    return `Bay ${slot} riding belt · ${v.toFixed(2)} m/s · ${eta.toFixed(1)} s to window`;
+    return `EOAT #${eoat.id} · next #${belt.id} on belt · ${v.toFixed(2)} m/s · ${eta.toFixed(1)} s`;
+  }
+  if (eoat && eoat.lane === slot) return `Bay ${slot} #${eoat.id} on EOAT · spawning next…`;
+  if (belt?.heldAtWindow || belt?.ready) {
+    return `Bay ${slot} #${belt.id} held at window · v=0`;
+  }
+  if (belt) {
+    const dist = Math.max(0, STOCK_BAY_X[slot] - belt.pos.x);
+    const eta = v > 1e-6 ? dist / v : 0;
+    return `Bay ${slot} #${belt.id} riding · ${v.toFixed(2)} m/s · ${eta.toFixed(1)} s`;
   }
   return `Conveyor ready · ${state.beltSpeed.toFixed(2)} m/s`;
 }
@@ -1503,9 +1657,15 @@ function beginPickFit(slot) {
   state.autoLoop = false;
   ui.autoLoop.checked = false;
   hideConfirm();
+  // Restart mid-carry: return EOAT instance to the pool before starting clean.
+  if (state.eoatDoorId != null && state.fittedSlot === null) {
+    dropEoatDoorToPool();
+  }
   startCycle(slot);
   if (state.phase === 'WAIT_CONVEYOR') {
     announceAction(`Waiting for Bay ${slot} door at the conveyor pick window.`, { warn: true });
+  } else if (state.phase === 'ADVANCE_CAR') {
+    announceAction(`Advancing next car body for Bay ${slot} same-side fit.`);
   } else {
     announceAction(`Pick & Fit started for Bay ${slot}.`);
   }
@@ -1521,6 +1681,21 @@ function runAbortReset(message) {
   syncControlInteractivity();
 }
 
+function dropEoatDoorToPool() {
+  const eoat = doorById(state.eoatDoorId);
+  if (eoat) releaseDoorToPool(eoat);
+  state.eoatDoorId = null;
+  state.vacuumOn = false;
+  state.clampClosed = false;
+  if (state.feedMode === 'conveyor') {
+    for (let lane = 0; lane < 2; lane++) {
+      if (!doorById(state.beltDoorId[lane]) || doorById(state.beltDoorId[lane]).status !== 'belt') {
+        spawnDoorOnConveyor(lane);
+      }
+    }
+  }
+}
+
 function runHome() {
   if (state.phase === 'HOMING') {
     announceAction('Already homing.', { warn: true });
@@ -1534,8 +1709,7 @@ function runHome() {
       onConfirm: () => {
         state.autoLoop = false;
         ui.autoLoop.checked = false;
-        state.vacuumOn = false;
-        state.clampClosed = false;
+        dropEoatDoorToPool();
         enterReturnHome();
         state.phase = 'HOMING';
         state.detail = 'Returning robot arm to home posture.';

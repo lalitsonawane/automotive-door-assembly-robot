@@ -46,10 +46,12 @@ MuJoCo physics does **not** include a conveyor or car-line drive yet — kinetic
 | Belt velocity | Constant `v_belt = beltSpeed × speedScale` (m/s) along **+X** while the drive runs |
 | Door on belt | `ẋ = v_belt` (no slip). Pose `(x, stock Y, pick Z)` |
 | Pick window | When `x ≥ pickX − tol`, clamp `x = pickX`, hold `v_rel = 0`, set `doorReady` |
-| Grasp | Door leaves the belt; EOAT owns pose; next door can spawn upstream when the mesh is free |
+| Grasp | Belt instance → EOAT; a **new pool door** spawns upstream immediately (not the same mesh) |
 | Spawn / ETA | Upstream at `CONVEYOR_SPAWN_X[bay]`; arrival ≈ `(pickX − spawnX) / v_belt` |
-| Belt pause | While vacuum carries a door, or during `ADVANCE_CAR` |
-| Car line feed | After `DONE`, BIW departs +X with the fitted door; empty BIW arrives from −X; next cycle uses the **same bay** |
+| Belt while carrying | Drive **keeps running** so the next door approaches during the fit cycle |
+| Belt pause | During `ADVANCE_CAR` only (line clear) |
+| Door pool | 4 instances per bay color; fitted door recycles to the pool when the car departs |
+| Car line feed | After `DONE`, BIW departs +X; next cycle uses the **same bay** on a **new** belt door |
 
 ### Controls
 
