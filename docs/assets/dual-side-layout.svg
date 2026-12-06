@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="420" viewBox="0 0 920 420" role="img" aria-labelledby="title desc">
+  <title id="title">Dual-side browser twin layout</title>
+  <desc id="desc">Car conveyor down the center with Right (-Y) and Left (+Y) robot stations, door belts, and Andon tower.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#c9a227"/>
+    </marker>
+    <linearGradient id="floor" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#1a2330"/>
+      <stop offset="100%" stop-color="#0f141c"/>
+    </linearGradient>
+  </defs>
+  <rect width="920" height="420" fill="url(#floor)" rx="12"/>
+  <text x="28" y="36" fill="#e8eef7" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="20" font-weight="700">Browser twin — dual-side cell (top view, +X right)</text>
+  <text x="28" y="58" fill="#9aa7b8" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="13">Baseline dacf517 · Right station (−Y) + Left station (+Y) · car Andon holds next BIW until both doors fitted</text>
+
+  <!-- Car belt -->
+  <rect x="80" y="190" width="760" height="40" rx="8" fill="#2a3444" stroke="#4a5a70"/>
+  <text x="100" y="215" fill="#c9a227" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="13" font-weight="600">Car skid conveyor → DEPART (+X) · wait gate at CAR_WAIT_X</text>
+  <line x1="90" y1="210" x2="820" y2="210" stroke="#c9a227" stroke-width="2" marker-end="url(#arrow)" opacity="0.7"/>
+
+  <!-- BIW at station -->
+  <rect x="390" y="175" width="140" height="70" rx="6" fill="#dfe7f2" stroke="#8aa0b8"/>
+  <text x="460" y="215" text-anchor="middle" fill="#1a2330" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="14" font-weight="700">BIW-NN</text>
+
+  <!-- Queued BIW -->
+  <rect x="120" y="178" width="110" height="64" rx="6" fill="#b8c4d4" stroke="#7a8ea6" opacity="0.85"/>
+  <text x="175" y="215" text-anchor="middle" fill="#1a2330" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="12" font-weight="600">Next BIW</text>
+  <text x="175" y="232" text-anchor="middle" fill="#334155" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="11">hold until GREEN</text>
+
+  <!-- Andon -->
+  <g transform="translate(560,150)">
+    <rect x="0" y="0" width="18" height="54" rx="4" fill="#243041"/>
+    <circle cx="9" cy="10" r="6" fill="#e11d48"/>
+    <circle cx="9" cy="27" r="6" fill="#f59e0b" opacity="0.35"/>
+    <circle cx="9" cy="44" r="6" fill="#22c55e" opacity="0.35"/>
+    <text x="28" y="30" fill="#e8eef7" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="12">Andon R/A/G</text>
+  </g>
+
+  <!-- Right station (-Y) bottom of diagram -->
+  <rect x="300" y="300" width="320" height="88" rx="10" fill="#182230" stroke="#3d8bfd"/>
+  <text x="460" y="324" text-anchor="middle" fill="#3d8bfd" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="14" font-weight="700">Right station (−Y) · Bay 0 Blue</text>
+  <text x="460" y="346" text-anchor="middle" fill="#c5d0de" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="12">Robot + door belt → pick window · stock / conveyor feed</text>
+  <text x="460" y="368" text-anchor="middle" fill="#9aa7b8" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="12">Auto-Demo repeats this side on successive cars</text>
+
+  <!-- Left station (+Y) top of diagram -->
+  <rect x="300" y="78" width="320" height="88" rx="10" fill="#182230" stroke="#ef4444"/>
+  <text x="460" y="102" text-anchor="middle" fill="#f87171" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="14" font-weight="700">Left station (+Y) · Bay 1 Crimson</text>
+  <text x="460" y="124" text-anchor="middle" fill="#c5d0de" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="12">Mirrored robot + door belt · independent FSM / EOAT</text>
+  <text x="460" y="146" text-anchor="middle" fill="#9aa7b8" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="12">Green Andon only when both sides fitted</text>
+
+  <!-- Flow caption -->
+  <text x="28" y="405" fill="#9aa7b8" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="12">Line feed: WAIT_CONVEYOR → Pick &amp; Fit → DONE → DEPART_CAR → CLEAR_STATION → ARRIVE_BIW → …</text>
+</svg>
