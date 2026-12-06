@@ -2,17 +2,19 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 
 // Exact constants mirrored from cell_spec.py (SI meters, +Z up in MuJoCo world).
+// Side 0 = Right (-Y) station; Side 1 = Left (+Y) station mirrored across CAR_BASE_Y.
 const STOCK_BAY_X = [-0.34, 0.34];
-const STOCK_DOOR_Y = -0.58;
-const STOCK_DOOR_Z = 0.48;
 const CAR_BASE_Y = 0.86;
-const CAR_DOOR_REL_Y = -0.34;
+const ROBOT_Y = [0.0, 2 * CAR_BASE_Y]; // [0.0, 1.72]
+const STOCK_DOOR_Y = [-0.58, 2 * CAR_BASE_Y + 0.58]; // [-0.58, +2.30]
+const STOCK_DOOR_Z = 0.48;
+const CAR_DOOR_REL_Y = [-0.34, 0.34];
 const CAR_DOOR_Z = 0.48;
 const MAX_ARM_REACH_M = 1.016;
 const DOOR_MASS_KG = 6.5;
 
-// Line-side conveyor (browser twin): doors travel +X toward bay pick windows.
-const CONVEYOR_Y = STOCK_DOOR_Y - 0.02; // Slightly line-side of the stock face
+// Line-side conveyors (browser twin): doors travel +X toward bay pick windows on both sides.
+const CONVEYOR_Y = [STOCK_DOOR_Y[0] - 0.02, STOCK_DOOR_Y[1] + 0.02]; // [-0.60, +2.32]
 const CONVEYOR_DECK_Z = 0.320; // Top of belt surface (doors sit on this)
 // Door mesh bottom is ~0.18 m below its origin (panel center at local z=-0.04, half-height 0.14).
 const DOOR_ORIGIN_ABOVE_SOLE = 0.22; // Clearance so soles sit on the deck, not through it
@@ -25,8 +27,15 @@ const CONVEYOR_PICK_TOL = 0.030;
 const CONVEYOR_DEFAULT_SPEED = 0.28;
 const BELT_LENGTH_M = 3.72;
 const BELT_UV_REPEAT_X = 4;
-const CAR_LINE_DEPART_X = 3.15; // Far enough that departure reads as leave-station, not a snap reset
-const CAR_LINE_ARRIVE_X = -3.15;
+const CAR_LINE_DEPART_X = 3.35; // Far enough that departure reads as leave-station, not a snap reset
+const CAR_LINE_ARRIVE_X = -3.35;
+const CAR_CONVEYOR_DECK_Z = 0.042;
+const CAR_BELT_LENGTH_M = 6.80;
+const CAR_BELT_UV_REPEAT_X = 10;
+const CAR_WAIT_X = -1.95; // Upstream stop gate where next BIW waits until green signal
+const CAR_SPAWN_X = -3.55;
+const CAR_MIN_GAP = 1.75; // > 1.44 m car BIW length so consecutive cars never overlap
+const CAR_WAIT_SPEED = 0.90; // m/s feed speed along car conveyor up to stop gate
 const LINE_FEED_PHASES = new Set(['DEPART_CAR', 'CLEAR_STATION', 'ARRIVE_BIW']);
 const DOOR_TINTS = [
   [0x246bc7, 0x1f5fad, 0x2d79d6, 0x1853a0], // Bay 0 blue variants
@@ -70,14 +79,14 @@ const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x131922);
 scene.fog = new THREE.FogExp2(0x131922, 0.055); // Lighter so upstream belt / departing BIW stay readable
 
-const camera = new THREE.PerspectiveCamera(44, 1, 0.05, 40);
-camera.position.set(1.75, 1.48, 1.65);
+const camera = new THREE.PerspectiveCamera(46, 1, 0.05, 45);
+camera.position.set(2.55, 2.25, 1.60);
 
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true;
 controls.dampingFactor = 0.08;
-// Target centered on the right-side 3D workspace (robot + car + stock rack).
-controls.target.set(0.0, 0.45, -0.10);
+// Target centered on the car conveyor between both robot stations (-Y and +Y).
+controls.target.set(-0.20, 0.45, -CAR_BASE_Y);
 
 // Industrial cell lighting.
 scene.add(new THREE.HemisphereLight(0xcdd9ea, 0x262e3a, 0.85));
@@ -166,128 +175,26 @@ function addCapsuleZ(parent, z0, z1, radius, mat) {
 
 // --- Floor & Safety Markings ---
 const floorMesh = new THREE.Mesh(
-  new THREE.PlaneGeometry(8, 8),
+  new THREE.PlaneGeometry(11, 11),
   new THREE.MeshStandardMaterial({ color: 0x2a2f37, roughness: 0.85, metalness: 0.1 })
 );
+floorMesh.position.set(0, CAR_BASE_Y, 0);
 floorMesh.receiveShadow = true;
 worldRoot.add(floorMesh);
 
-const grid = new THREE.GridHelper(6, 24, 0x455264, 0x313a47);
+const grid = new THREE.GridHelper(8, 32, 0x455264, 0x313a47);
 grid.rotation.x = Math.PI / 2;
-grid.position.z = 0.001;
+grid.position.set(0, CAR_BASE_Y, 0.001);
 worldRoot.add(grid);
 
 for (const [pos, size] of [
   [[0, -0.85, 0.002], [1.15, 0.018, 0.002]],
-  [[0, 1.45, 0.002], [1.15, 0.018, 0.002]],
-  [[-1.15, 0.30, 0.002], [0.018, 1.15, 0.002]],
-  [[1.15, 0.30, 0.002], [0.018, 1.15, 0.002]],
+  [[0, 2.57, 0.002], [1.15, 0.018, 0.002]],
+  [[-1.15, CAR_BASE_Y, 0.002], [0.018, 1.71, 0.002]],
+  [[1.15, CAR_BASE_Y, 0.002], [0.018, 1.71, 0.002]],
 ]) {
   addBox(worldRoot, size, pos, MAT.safetyYellow);
 }
-
-// --- Static Rail Bed ---
-const railBase = new THREE.Group();
-worldRoot.add(railBase);
-addBox(railBase, [0.74, 0.14, 0.035], [0, 0, 0.035], MAT.darkSteel);
-addBox(railBase, [0.72, 0.018, 0.012], [0, 0.09, 0.080], MAT.brushedAlu);
-addBox(railBase, [0.72, 0.018, 0.012], [0, -0.09, 0.080], MAT.brushedAlu);
-addBox(railBase, [0.02, 0.14, 0.020], [-0.72, 0, 0.085], MAT.safetyYellow);
-addBox(railBase, [0.02, 0.14, 0.020], [0.72, 0, 0.085], MAT.safetyYellow);
-
-// --- Articulated 7-DOF Robot Hierarchy ---
-const carriageGrp = new THREE.Group();
-carriageGrp.position.set(0, 0, 0.092);
-worldRoot.add(carriageGrp);
-addBox(carriageGrp, [0.16, 0.13, 0.022], [0, 0, 0.022], MAT.darkSteel);
-addCylZ(carriageGrp, 0.095, 0.100, [0, 0, 0.140], MAT.darkSteel);
-
-const j1Grp = new THREE.Group();
-j1Grp.position.set(0, 0, 0.248);
-carriageGrp.add(j1Grp);
-addCylZ(j1Grp, 0.088, 0.055, [0, 0, 0.055], MAT.robotOrange);
-addBox(j1Grp, [0.075, 0.070, 0.055], [0.03, 0, 0.115], MAT.robotOrange);
-
-const j2Grp = new THREE.Group();
-j2Grp.position.set(0.06, 0, 0.140);
-j1Grp.add(j2Grp);
-addCylZ(j2Grp, 0.065, 0.078, [0, 0, 0], MAT.darkSteel, [Math.PI / 2, 0, 0]);
-addCapsuleZ(j2Grp, 0.0, 0.42, 0.052, MAT.robotOrange);
-
-const j3Grp = new THREE.Group();
-j3Grp.position.set(0, 0, 0.42);
-j2Grp.add(j3Grp);
-addCylZ(j3Grp, 0.056, 0.068, [0, 0, 0], MAT.darkSteel, [Math.PI / 2, 0, 0]);
-addBox(j3Grp, [0.065, 0.052, 0.052], [-0.045, 0, 0.02], MAT.robotOrange);
-addCapsuleX(j3Grp, 0.0, 0.20, 0.042, MAT.robotOrange);
-
-const j4Grp = new THREE.Group();
-j4Grp.position.set(0.20, 0, 0);
-j3Grp.add(j4Grp);
-addCapsuleX(j4Grp, 0.0, 0.18, 0.036, MAT.robotOrange);
-
-const j5Grp = new THREE.Group();
-j5Grp.position.set(0.18, 0, 0);
-j4Grp.add(j5Grp);
-addCylZ(j5Grp, 0.038, 0.046, [0, 0, 0], MAT.darkSteel, [Math.PI / 2, 0, 0]);
-addCapsuleX(j5Grp, 0.0, 0.08, 0.030, MAT.darkSteel);
-
-const j6Grp = new THREE.Group();
-j6Grp.position.set(0.08, 0, 0);
-j5Grp.add(j6Grp);
-addCylZ(j6Grp, 0.038, 0.012, [0.012, 0, 0], MAT.brushedAlu, [0, Math.PI / 2, 0]);
-
-const eoatGrp = new THREE.Group(); eoatGrp.name = 'eoat';
-eoatGrp.position.set(0.025, 0, 0);
-j6Grp.add(eoatGrp);
-addBox(eoatGrp, [0.014, 0.022, 0.078], [0.015, 0, 0], MAT.darkSteel);
-addBox(eoatGrp, [0.012, 0.125, 0.016], [0.022, 0, 0], MAT.brushedAlu);
-for (const sy of [0.095, -0.095]) {
-  addCylZ(eoatGrp, 0.012, 0.012, [0.036, sy, 0], MAT.brushedAlu, [0, Math.PI / 2, 0]);
-  addCylZ(eoatGrp, 0.026, 0.006, [0.050, sy, 0], MAT.suctionAmber, [0, Math.PI / 2, 0]);
-}
-const clampTop = new THREE.Group();
-clampTop.position.set(0.022, 0, 0.068);
-eoatGrp.add(clampTop);
-addBox(clampTop, [0.026, 0.036, 0.006], [0.026, 0, 0], MAT.darkSteel);
-
-const clampBot = new THREE.Group();
-clampBot.position.set(0.022, 0, -0.068);
-eoatGrp.add(clampBot);
-addBox(clampBot, [0.026, 0.036, 0.006], [0.026, 0, 0], MAT.darkSteel);
-
-const vacLed = new THREE.Mesh(new THREE.SphereGeometry(0.010, 12, 12), MAT.vacGlow);
-vacLed.position.set(0.016, 0, 0.092);
-vacLed.visible = false;
-eoatGrp.add(vacLed);
-
-const tcpAnchor = new THREE.Object3D();
-tcpAnchor.position.set(0.056, 0, 0);
-eoatGrp.add(tcpAnchor);
-
-// --- Stock Rack ---
-const rackGrp = new THREE.Group();
-rackGrp.position.set(0, STOCK_DOOR_Y, 0);
-worldRoot.add(rackGrp);
-addBox(rackGrp, [0.64, 0.14, 0.025], [0, 0, 0.025], MAT.darkSteel);
-for (const px of [-0.58, -0.04, 0.04, 0.58]) {
-  addBox(rackGrp, [0.025, 0.11, 0.12], [px, 0, 0.15], MAT.darkSteel);
-}
-STOCK_BAY_X.forEach((bx) => {
-  addBox(rackGrp, [0.22, 0.045, 0.015], [bx, 0, 0.2845], MAT.rubberBlack);
-  addBox(rackGrp, [0.18, 0.008, 0.015], [bx, 0.036, 0.300], MAT.safetyYellow);
-  for (const ox of [-0.14, 0.14]) {
-    addBox(rackGrp, [0.018, 0.016, 0.19], [bx + ox, -0.056, 0.47], MAT.darkSteel);
-  }
-  for (const ox of [-0.265, 0.265]) {
-    addBox(rackGrp, [0.010, 0.045, 0.022], [bx + ox, 0, 0.305], MAT.safetyYellow);
-  }
-});
-
-// --- Line-side conveyor (feeds doors +X toward bay pick windows) ---
-const conveyorGrp = new THREE.Group(); conveyorGrp.name = 'conveyor';
-conveyorGrp.position.set(0, CONVEYOR_Y, 0);
-worldRoot.add(conveyorGrp);
 
 function makeScrollingBeltTexture() {
   const c = document.createElement('canvas');
@@ -301,7 +208,6 @@ function makeScrollingBeltTexture() {
   grad.addColorStop(1, '#1c1f24');
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, 512, 64);
-  // Soft center seam + faint transverse hash marks (flat paint; UV-scrolled for motion).
   ctx.fillStyle = 'rgba(0,0,0,0.35)';
   ctx.fillRect(0, 30, 512, 4);
   ctx.fillStyle = 'rgba(255,255,255,0.10)';
@@ -316,51 +222,6 @@ function makeScrollingBeltTexture() {
   return tex;
 }
 
-const beltScrollTexture = makeScrollingBeltTexture();
-const beltDeckMat = new THREE.MeshStandardMaterial({
-  map: beltScrollTexture,
-  color: 0xffffff,
-  metalness: 0.04,
-  roughness: 0.95,
-});
-
-// Long frame under the belt (doors must not clip through the ride surface).
-addBox(conveyorGrp, [1.90, 0.16, 0.045], [-0.70, 0, CONVEYOR_DECK_Z - 0.060], MAT.darkSteel);
-// Full-width opaque deck body — nothing under-deck should read as cargo on the belt.
-addBox(conveyorGrp, [1.86, 0.138, 0.012], [-0.70, 0, CONVEYOR_DECK_Z - 0.010], MAT.rubberBlack);
-const beltSurface = new THREE.Mesh(new THREE.PlaneGeometry(3.72, 0.272), beltDeckMat);
-beltSurface.position.set(-0.70, 0, CONVEYOR_DECK_Z + 0.003);
-beltSurface.receiveShadow = true;
-conveyorGrp.add(beltSurface);
-// Side rails (clear of door soles) — keep markers off the ride surface
-addBox(conveyorGrp, [1.86, 0.012, 0.030], [-0.70, 0.155, CONVEYOR_DECK_Z + 0.030], MAT.brushedAlu);
-addBox(conveyorGrp, [1.86, 0.012, 0.030], [-0.70, -0.155, CONVEYOR_DECK_Z + 0.030], MAT.brushedAlu);
-// Legs
-for (const px of [-2.30, -1.50, -0.70, 0.10, 0.85]) {
-  addBox(conveyorGrp, [0.035, 0.04, CONVEYOR_DECK_Z * 0.45], [px, 0.12, CONVEYOR_DECK_Z * 0.45], MAT.darkSteel);
-  addBox(conveyorGrp, [0.035, 0.04, CONVEYOR_DECK_Z * 0.45], [px, -0.12, CONVEYOR_DECK_Z * 0.45], MAT.darkSteel);
-}
-// End pulleys only — mostly under the deck so they don't read as mid-belt cargo.
-const conveyorRollers = [];
-const rollerRadius = 0.040;
-for (const px of [-2.52, 1.05]) {
-  const rollerGeo = new THREE.CylinderGeometry(rollerRadius, rollerRadius, 0.250, 20);
-  const roller = new THREE.Mesh(rollerGeo, MAT.brushedAlu);
-  roller.position.set(px, 0, CONVEYOR_DECK_Z - rollerRadius + 0.004);
-  roller.castShadow = true;
-  roller.receiveShadow = true;
-  conveyorGrp.add(roller);
-  conveyorRollers.push(roller);
-}
-// Upstream feed hood + pick-window side posts (off the ride surface).
-addBox(conveyorGrp, [0.08, 0.16, 0.09], [-2.55, 0, CONVEYOR_DECK_Z + 0.10], MAT.safetyYellow);
-STOCK_BAY_X.forEach((bx, idx) => {
-  // Markers sit on the OUTBOARD rail only — never on the belt deck.
-  addBox(conveyorGrp, [0.035, 0.014, 0.04], [bx, 0.178, CONVEYOR_DECK_Z + 0.055], MAT.safetyYellow);
-  addBox(conveyorGrp, [0.012, 0.012, 0.035], [bx, 0.178, CONVEYOR_DECK_Z + 0.10], idx === 0 ? MAT.doorBlue : MAT.doorCrimson);
-});
-conveyorGrp.visible = false;
-
 function makeIdBadgeTexture(label, bg = '#0d1118', fg = '#f5f7fa') {
   const c = document.createElement('canvas');
   c.width = 160;
@@ -368,7 +229,6 @@ function makeIdBadgeTexture(label, bg = '#0d1118', fg = '#f5f7fa') {
   const ctx = c.getContext('2d');
   ctx.fillStyle = bg;
   ctx.fillRect(0, 0, 160, 80);
-  // Cool steel border — avoid safety-yellow so badges don't read as belt cargo.
   ctx.strokeStyle = '#7f8ea3';
   ctx.lineWidth = 5;
   ctx.strokeRect(4, 4, 152, 72);
@@ -382,67 +242,244 @@ function makeIdBadgeTexture(label, bg = '#0d1118', fg = '#f5f7fa') {
   return tex;
 }
 
-// --- Automotive Doors ---
-function buildDoor(paintMat, doorId) {
+// --- Automotive Doors (side 0 = Right -Y door, side 1 = Left +Y door) ---
+function buildDoor(paintMat, doorId, side = 0) {
   const grp = new THREE.Group();
+  const sx = side === 1 ? -1 : 1; // Mirror hinge/latch/mirror X for left-side door
   addBox(grp, [0.24, 0.022, 0.14], [0, 0, -0.04], paintMat);
   addBox(grp, [0.015, 0.015, 0.10], [0.225, 0, 0.19], paintMat);
   addBox(grp, [0.015, 0.015, 0.10], [-0.225, 0, 0.19], paintMat);
   addBox(grp, [0.240, 0.015, 0.015], [0, 0, 0.28], paintMat);
   addBox(grp, [0.205, 0.004, 0.085], [0, 0, 0.185], MAT.glass);
-  addBox(grp, [0.042, 0.008, 0.011], [-0.155, -0.027, 0.015], MAT.darkSteel);
-  addBox(grp, [0.026, 0.022, 0.018], [0.175, -0.040, 0.110], MAT.darkSteel);
+  addBox(grp, [0.042, 0.008, 0.011], [sx * -0.155, -0.027, 0.015], MAT.darkSteel);
+  addBox(grp, [0.026, 0.022, 0.018], [sx * 0.175, -0.040, 0.110], MAT.darkSteel);
   addBox(grp, [0.120, 0.004, 0.036], [0, -0.026, 0], MAT.darkSteel);
-  addCylZ(grp, 0.007, 0.016, [0.252, 0, 0.03], MAT.brushedAlu);
-  addCylZ(grp, 0.007, 0.016, [0.252, 0, -0.11], MAT.brushedAlu);
-  addCylZ(grp, 0.006, 0.010, [-0.248, 0, -0.03], MAT.brushedAlu, [0, Math.PI / 2, 0]);
-  // Small ID decal on the outer (−Y) skin (reads as paint, not a separate block).
+  addCylZ(grp, 0.007, 0.016, [sx * 0.252, 0, 0.03], MAT.brushedAlu);
+  addCylZ(grp, 0.007, 0.016, [sx * 0.252, 0, -0.11], MAT.brushedAlu);
+  addCylZ(grp, 0.006, 0.010, [sx * -0.248, 0, -0.03], MAT.brushedAlu, [0, Math.PI / 2, 0]);
   const badge = new THREE.Mesh(
     new THREE.PlaneGeometry(0.09, 0.036),
     new THREE.MeshBasicMaterial({ map: makeIdBadgeTexture(`#${doorId}`), toneMapped: false, side: THREE.DoubleSide })
   );
   badge.position.set(0, -0.0235, 0.015);
-  badge.rotation.set(Math.PI / 2, 0, 0); // Plane normal +Z → −Y (outer stock face)
+  badge.rotation.set(Math.PI / 2, 0, 0);
   grp.add(badge);
   return grp;
 }
 
-// Per-lane door pools: belt can feed a NEW instance after each grasp instead of
-// recycling the single mesh that is already on the EOAT / car.
 const DOOR_POOL_PER_LANE = 4;
-/** @type {{ id: number, lane: number, mesh: THREE.Group, status: 'free'|'belt'|'eoat'|'fitted'|'rack', pos: THREE.Vector3, quat: THREE.Quaternion, heldAtWindow: boolean, ready: boolean }[]} */
-const doorPool = [];
 let doorIdSeq = 0;
-for (let lane = 0; lane < 2; lane++) {
-  for (let n = 0; n < DOOR_POOL_PER_LANE; n++) {
-    const tint = DOOR_TINTS[lane][n % DOOR_TINTS[lane].length];
-    const paint = new THREE.MeshStandardMaterial({ color: tint, metalness: 0.55, roughness: 0.26 });
-    const id = doorIdSeq++;
-    const mesh = buildDoor(paint, id);
-    mesh.visible = false;
-    worldRoot.add(mesh);
-    doorPool.push({
-      id,
-      lane,
-      mesh,
-      status: 'free',
-      pos: new THREE.Vector3(),
-      quat: new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), Math.PI),
-      heldAtWindow: false,
-      ready: false,
-      clearing: false,
-    });
+
+function buildStationHardware(side) {
+  const robotY = ROBOT_Y[side];
+  const stockY = STOCK_DOOR_Y[side];
+  const convY = CONVEYOR_Y[side];
+
+  // Static Rail Bed
+  const railBase = new THREE.Group();
+  railBase.position.set(0, robotY, 0);
+  worldRoot.add(railBase);
+  addBox(railBase, [0.74, 0.14, 0.035], [0, 0, 0.035], MAT.darkSteel);
+  addBox(railBase, [0.72, 0.018, 0.012], [0, 0.09, 0.080], MAT.brushedAlu);
+  addBox(railBase, [0.72, 0.018, 0.012], [0, -0.09, 0.080], MAT.brushedAlu);
+  addBox(railBase, [0.02, 0.14, 0.020], [-0.72, 0, 0.085], MAT.safetyYellow);
+  addBox(railBase, [0.02, 0.14, 0.020], [0.72, 0, 0.085], MAT.safetyYellow);
+
+  // Articulated 7-DOF Robot Hierarchy
+  const carriageGrp = new THREE.Group();
+  carriageGrp.position.set(0, robotY, 0.092);
+  worldRoot.add(carriageGrp);
+  addBox(carriageGrp, [0.16, 0.13, 0.022], [0, 0, 0.022], MAT.darkSteel);
+  addCylZ(carriageGrp, 0.095, 0.100, [0, 0, 0.140], MAT.darkSteel);
+
+  const j1Grp = new THREE.Group();
+  j1Grp.position.set(0, 0, 0.248);
+  carriageGrp.add(j1Grp);
+  addCylZ(j1Grp, 0.088, 0.055, [0, 0, 0.055], MAT.robotOrange);
+  addBox(j1Grp, [0.075, 0.070, 0.055], [0.03, 0, 0.115], MAT.robotOrange);
+
+  const j2Grp = new THREE.Group();
+  j2Grp.position.set(0.06, 0, 0.140);
+  j1Grp.add(j2Grp);
+  addCylZ(j2Grp, 0.065, 0.078, [0, 0, 0], MAT.darkSteel, [Math.PI / 2, 0, 0]);
+  addCapsuleZ(j2Grp, 0.0, 0.42, 0.052, MAT.robotOrange);
+
+  const j3Grp = new THREE.Group();
+  j3Grp.position.set(0, 0, 0.42);
+  j2Grp.add(j3Grp);
+  addCylZ(j3Grp, 0.056, 0.068, [0, 0, 0], MAT.darkSteel, [Math.PI / 2, 0, 0]);
+  addBox(j3Grp, [0.065, 0.052, 0.052], [-0.045, 0, 0.02], MAT.robotOrange);
+  addCapsuleX(j3Grp, 0.0, 0.20, 0.042, MAT.robotOrange);
+
+  const j4Grp = new THREE.Group();
+  j4Grp.position.set(0.20, 0, 0);
+  j3Grp.add(j4Grp);
+  addCapsuleX(j4Grp, 0.0, 0.18, 0.036, MAT.robotOrange);
+
+  const j5Grp = new THREE.Group();
+  j5Grp.position.set(0.18, 0, 0);
+  j4Grp.add(j5Grp);
+  addCylZ(j5Grp, 0.038, 0.046, [0, 0, 0], MAT.darkSteel, [Math.PI / 2, 0, 0]);
+  addCapsuleX(j5Grp, 0.0, 0.08, 0.030, MAT.darkSteel);
+
+  const j6Grp = new THREE.Group();
+  j6Grp.position.set(0.08, 0, 0);
+  j5Grp.add(j6Grp);
+  addCylZ(j6Grp, 0.038, 0.012, [0.012, 0, 0], MAT.brushedAlu, [0, Math.PI / 2, 0]);
+
+  const eoatGrp = new THREE.Group();
+  eoatGrp.name = `eoat_side_${side}`;
+  eoatGrp.position.set(0.025, 0, 0);
+  j6Grp.add(eoatGrp);
+  addBox(eoatGrp, [0.014, 0.022, 0.078], [0.015, 0, 0], MAT.darkSteel);
+  addBox(eoatGrp, [0.012, 0.125, 0.016], [0.022, 0, 0], MAT.brushedAlu);
+  for (const sy of [0.095, -0.095]) {
+    addCylZ(eoatGrp, 0.012, 0.012, [0.036, sy, 0], MAT.brushedAlu, [0, Math.PI / 2, 0]);
+    addCylZ(eoatGrp, 0.026, 0.006, [0.050, sy, 0], MAT.suctionAmber, [0, Math.PI / 2, 0]);
   }
+  const clampTop = new THREE.Group();
+  clampTop.position.set(0.022, 0, 0.068);
+  eoatGrp.add(clampTop);
+  addBox(clampTop, [0.026, 0.036, 0.006], [0.026, 0, 0], MAT.darkSteel);
+
+  const clampBot = new THREE.Group();
+  clampBot.position.set(0.022, 0, -0.068);
+  eoatGrp.add(clampBot);
+  addBox(clampBot, [0.026, 0.036, 0.006], [0.026, 0, 0], MAT.darkSteel);
+
+  const vacLed = new THREE.Mesh(new THREE.SphereGeometry(0.010, 12, 12), MAT.vacGlow);
+  vacLed.position.set(0.016, 0, 0.092);
+  vacLed.visible = false;
+  eoatGrp.add(vacLed);
+
+  // Stock Rack
+  const rackGrp = new THREE.Group();
+  rackGrp.position.set(0, stockY, 0);
+  worldRoot.add(rackGrp);
+  addBox(rackGrp, [0.64, 0.14, 0.025], [0, 0, 0.025], MAT.darkSteel);
+  for (const px of [-0.58, -0.04, 0.04, 0.58]) {
+    addBox(rackGrp, [0.025, 0.11, 0.12], [px, 0, 0.15], MAT.darkSteel);
+  }
+  const backY = side === 0 ? -0.056 : 0.056;
+  const frontLipY = side === 0 ? 0.036 : -0.036;
+  STOCK_BAY_X.forEach((bx) => {
+    addBox(rackGrp, [0.22, 0.045, 0.015], [bx, 0, 0.2845], MAT.rubberBlack);
+    addBox(rackGrp, [0.18, 0.008, 0.015], [bx, frontLipY, 0.300], MAT.safetyYellow);
+    for (const ox of [-0.14, 0.14]) {
+      addBox(rackGrp, [0.018, 0.016, 0.19], [bx + ox, backY, 0.47], MAT.darkSteel);
+    }
+    for (const ox of [-0.265, 0.265]) {
+      addBox(rackGrp, [0.010, 0.045, 0.022], [bx + ox, 0, 0.305], MAT.safetyYellow);
+    }
+  });
+
+  // Line-side door conveyor
+  const conveyorGrp = new THREE.Group();
+  conveyorGrp.name = `conveyor_side_${side}`;
+  conveyorGrp.position.set(0, convY, 0);
+  worldRoot.add(conveyorGrp);
+
+  const beltScrollTexture = makeScrollingBeltTexture();
+  const beltDeckMat = new THREE.MeshStandardMaterial({
+    map: beltScrollTexture,
+    color: 0xffffff,
+    metalness: 0.04,
+    roughness: 0.95,
+  });
+
+  addBox(conveyorGrp, [1.90, 0.16, 0.045], [-0.70, 0, CONVEYOR_DECK_Z - 0.060], MAT.darkSteel);
+  addBox(conveyorGrp, [1.86, 0.138, 0.012], [-0.70, 0, CONVEYOR_DECK_Z - 0.010], MAT.rubberBlack);
+  const beltSurface = new THREE.Mesh(new THREE.PlaneGeometry(3.72, 0.272), beltDeckMat);
+  beltSurface.position.set(-0.70, 0, CONVEYOR_DECK_Z + 0.003);
+  beltSurface.receiveShadow = true;
+  conveyorGrp.add(beltSurface);
+  addBox(conveyorGrp, [1.86, 0.012, 0.030], [-0.70, 0.155, CONVEYOR_DECK_Z + 0.030], MAT.brushedAlu);
+  addBox(conveyorGrp, [1.86, 0.012, 0.030], [-0.70, -0.155, CONVEYOR_DECK_Z + 0.030], MAT.brushedAlu);
+  for (const px of [-2.30, -1.50, -0.70, 0.10, 0.85]) {
+    addBox(conveyorGrp, [0.035, 0.04, CONVEYOR_DECK_Z * 0.45], [px, 0.12, CONVEYOR_DECK_Z * 0.45], MAT.darkSteel);
+    addBox(conveyorGrp, [0.035, 0.04, CONVEYOR_DECK_Z * 0.45], [px, -0.12, CONVEYOR_DECK_Z * 0.45], MAT.darkSteel);
+  }
+  const conveyorRollers = [];
+  const rollerRadius = 0.040;
+  for (const px of [-2.52, 1.05]) {
+    const rollerGeo = new THREE.CylinderGeometry(rollerRadius, rollerRadius, 0.250, 20);
+    const roller = new THREE.Mesh(rollerGeo, MAT.brushedAlu);
+    roller.position.set(px, 0, CONVEYOR_DECK_Z - rollerRadius + 0.004);
+    roller.castShadow = true;
+    roller.receiveShadow = true;
+    conveyorGrp.add(roller);
+    conveyorRollers.push(roller);
+  }
+  addBox(conveyorGrp, [0.08, 0.16, 0.09], [-2.55, 0, CONVEYOR_DECK_Z + 0.10], MAT.safetyYellow);
+  const markerY = side === 0 ? 0.178 : -0.178;
+  STOCK_BAY_X.forEach((bx, idx) => {
+    addBox(conveyorGrp, [0.035, 0.014, 0.04], [bx, markerY, CONVEYOR_DECK_Z + 0.055], MAT.safetyYellow);
+    addBox(conveyorGrp, [0.012, 0.012, 0.035], [bx, markerY, CONVEYOR_DECK_Z + 0.10], idx === 0 ? MAT.doorBlue : MAT.doorCrimson);
+  });
+  conveyorGrp.visible = false;
+
+  // Per-station Door Pool (4 Blue + 4 Crimson)
+  const doorPool = [];
+  const defaultQuat = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), side === 0 ? Math.PI : 0);
+  for (let lane = 0; lane < 2; lane++) {
+    for (let n = 0; n < DOOR_POOL_PER_LANE; n++) {
+      const tint = DOOR_TINTS[lane][n % DOOR_TINTS[lane].length];
+      const paint = new THREE.MeshStandardMaterial({ color: tint, metalness: 0.55, roughness: 0.26 });
+      const id = doorIdSeq++;
+      const mesh = buildDoor(paint, id, side);
+      mesh.visible = false;
+      worldRoot.add(mesh);
+      doorPool.push({
+        id,
+        side,
+        lane,
+        mesh,
+        status: 'free',
+        pos: new THREE.Vector3(),
+        quat: defaultQuat.clone(),
+        heldAtWindow: false,
+        ready: false,
+        clearing: false,
+      });
+    }
+  }
+
+  return {
+    side,
+    label: side === 0 ? 'Right (-Y)' : 'Left (+Y)',
+    shortLabel: side === 0 ? 'R' : 'L',
+    carriageGrp,
+    j1Grp,
+    j2Grp,
+    j3Grp,
+    j4Grp,
+    j5Grp,
+    j6Grp,
+    eoatGrp,
+    clampTop,
+    clampBot,
+    vacLed,
+    rackGrp,
+    conveyorGrp,
+    beltScrollTexture,
+    conveyorRollers,
+    rollerRadius,
+    doorPool,
+  };
 }
 
-function doorsForLane(lane) {
-  return doorPool.filter((d) => d.lane === lane);
+const stationHW = [buildStationHardware(0), buildStationHardware(1)];
+
+function allDoorPools() {
+  return [...stationHW[0].doorPool, ...stationHW[1].doorPool];
 }
-function findDoor(status, lane = null) {
-  return doorPool.find((d) => d.status === status && (lane === null || d.lane === lane)) || null;
-}
-function acquireFreeDoor(lane) {
-  return doorPool.find((d) => d.lane === lane && d.status === 'free') || null;
+function doorById(id) {
+  if (id == null) return null;
+  for (const hw of stationHW) {
+    const found = hw.doorPool.find((d) => d.id === id);
+    if (found) return found;
+  }
+  return null;
 }
 function releaseDoorToPool(door) {
   if (!door) return;
@@ -455,78 +492,260 @@ function releaseDoorToPool(door) {
   door.clearing = false;
   door.mesh.visible = false;
 }
-// Legacy alias: lane-primary mesh accessors used by rack mode / telemetry mirrors.
-const doors = [null, null]; // filled by placeDoorOnRack / spawn — points at active lane meshes
 
-// --- Car Body-in-White ---
-const carGrp = new THREE.Group();
-carGrp.position.set(0, CAR_BASE_Y, 0);
-worldRoot.add(carGrp);
-for (const [sx, sy] of [[-0.55, -0.26], [-0.55, 0.26], [0.55, -0.26], [0.55, 0.26]]) {
-  addCylZ(carGrp, 0.040, 0.12, [sx, sy, 0.12], MAT.safetyYellow);
-}
-for (const [pos, size] of [
-  [[0, 0, 0.245], [0.72, 0.34, 0.025]],
-  [[0.51, 0, 0.42], [0.21, 0.34, 0.15]],
-  [[-0.51, 0, 0.45], [0.21, 0.34, 0.18]],
-  [[0, 0.33, 0.43], [0.72, 0.025, 0.16]],
-  [[0, 0.33, 0.815], [0.36, 0.025, 0.03]],
-  [[-0.02, 0, 0.838], [0.35, 0.34, 0.022]],
-  [[0, CAR_DOOR_REL_Y, 0.265], [0.31, 0.034, 0.028]],
-  [[0.315, CAR_DOOR_REL_Y, 0.555], [0.032, 0.034, 0.275]],
-  [[-0.315, CAR_DOOR_REL_Y, 0.555], [0.032, 0.034, 0.275]],
-  [[0, CAR_DOOR_REL_Y, 0.838], [0.35, 0.034, 0.022]],
-]) {
-  addBox(carGrp, size, pos, MAT.carBiwWhite);
-}
-addBox(carGrp, [0.008, 0.30, 0.16], [0.31, 0, 0.68], MAT.glass, [0, -0.62, 0]);
-addBox(carGrp, [0.008, 0.30, 0.14], [-0.36, 0, 0.69], MAT.glass, [0, 0.72, 0]);
-addBox(carGrp, [0.012, 0.018, 0.006], [0.264, CAR_DOOR_REL_Y, 0.52 - 0.042], MAT.darkSteel);
-addBox(carGrp, [0.012, 0.018, 0.006], [0.264, CAR_DOOR_REL_Y, 0.38 - 0.042], MAT.darkSteel);
-addBox(carGrp, [0.010, 0.016, 0.016], [-0.264, CAR_DOOR_REL_Y, 0.45], MAT.darkSteel);
+// --- Car Assembly Line Conveyor + Station Signal Tower + BIW Pool ---
+const carConveyorGrp = new THREE.Group();
+carConveyorGrp.name = 'carConveyor';
+carConveyorGrp.position.set(0, CAR_BASE_Y, 0);
+worldRoot.add(carConveyorGrp);
 
-// BIW serial placard — increments when a new empty body arrives so line feed ≠ reset.
-const biwBadgeMat = new THREE.MeshBasicMaterial({
-  map: makeIdBadgeTexture('BIW-01', '#1a2330', '#e8eef7'),
-  toneMapped: false,
+function makeCarBeltTexture() {
+  const c = document.createElement('canvas');
+  c.width = 512;
+  c.height = 128;
+  const ctx = c.getContext('2d');
+  const grad = ctx.createLinearGradient(0, 0, 0, 128);
+  grad.addColorStop(0, '#20252d');
+  grad.addColorStop(0.5, '#171b21');
+  grad.addColorStop(1, '#20252d');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 512, 128);
+  // Subtle guide tracks & slat joints (scrolls +X in 1:1 sync with moving cars).
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.06)';
+  ctx.fillRect(0, 16, 512, 6);
+  ctx.fillRect(0, 106, 512, 6);
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.11)';
+  for (let i = 0; i < 16; i++) {
+    ctx.fillRect(i * 32 + 12, 6, 3, 116);
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(CAR_BELT_UV_REPEAT_X, 1);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+const carBeltScrollTexture = makeCarBeltTexture();
+const carBeltDeckMat = new THREE.MeshStandardMaterial({
+  map: carBeltScrollTexture,
+  color: 0xffffff,
+  metalness: 0.08,
+  roughness: 0.88,
 });
-const biwBadge = new THREE.Mesh(new THREE.PlaneGeometry(0.28, 0.12), biwBadgeMat);
-biwBadge.position.set(0.0, -0.36, 0.92);
-biwBadge.rotation.x = -Math.PI / 2;
-carGrp.add(biwBadge);
 
-function setBiwSerial(serial) {
-  biwBadgeMat.map?.dispose();
-  biwBadgeMat.map = makeIdBadgeTexture(`BIW-${String(serial).padStart(2, '0')}`, '#1a2330', '#e8eef7');
-  biwBadgeMat.needsUpdate = true;
+// Low-profile skid conveyor bed under BIW skids (top at z = CAR_CONVEYOR_DECK_Z = 0.042 m).
+addBox(carConveyorGrp, [CAR_BELT_LENGTH_M * 0.5, 0.37, 0.018], [-0.10, 0, 0.018], MAT.darkSteel);
+addBox(carConveyorGrp, [CAR_BELT_LENGTH_M * 0.5, 0.020, 0.025], [-0.10, 0.38, 0.025], MAT.brushedAlu);
+addBox(carConveyorGrp, [CAR_BELT_LENGTH_M * 0.5, 0.020, 0.025], [-0.10, -0.38, 0.025], MAT.brushedAlu);
+const carBeltSurface = new THREE.Mesh(new THREE.PlaneGeometry(CAR_BELT_LENGTH_M, 0.70), carBeltDeckMat);
+carBeltSurface.position.set(-0.10, 0, CAR_CONVEYOR_DECK_Z - 0.002);
+carBeltSurface.receiveShadow = true;
+carConveyorGrp.add(carBeltSurface);
+
+const carConveyorRollers = [];
+const carRollerRadius = 0.032;
+for (const px of [-3.46, 3.26]) {
+  const rGeo = new THREE.CylinderGeometry(carRollerRadius, carRollerRadius, 0.68, 20);
+  const roller = new THREE.Mesh(rGeo, MAT.brushedAlu);
+  roller.position.set(px, 0, CAR_CONVEYOR_DECK_Z - carRollerRadius + 0.002);
+  roller.castShadow = true;
+  roller.receiveShadow = true;
+  carConveyorGrp.add(roller);
+  carConveyorRollers.push(roller);
+}
+
+// Upstream wait-gate stanchion (marks where next BIW holds until green station signal).
+addBox(carConveyorGrp, [0.025, 0.025, 0.16], [CAR_WAIT_X + 0.78, 0.42, 0.16], MAT.safetyYellow);
+addBox(carConveyorGrp, [0.014, 0.08, 0.014], [CAR_WAIT_X + 0.78, 0.35, 0.28], MAT.safetyYellow);
+// Station clamp markers.
+for (const mx of [-0.74, 0.74]) {
+  addBox(carConveyorGrp, [0.028, 0.018, 0.05], [mx, 0.41, 0.05], MAT.safetyYellow);
+}
+
+// --- Station Signal Tower (Red / Amber / Green Andon stack at car station) ---
+const signalTowerGrp = new THREE.Group();
+signalTowerGrp.name = 'stationSignalTower';
+signalTowerGrp.position.set(0.86, CAR_BASE_Y + 0.48, 0);
+worldRoot.add(signalTowerGrp);
+addBox(signalTowerGrp, [0.08, 0.08, 0.018], [0, 0, 0.018], MAT.darkSteel);
+addCylZ(signalTowerGrp, 0.022, 0.46, [0, 0, 0.48], MAT.darkSteel);
+// Base collar & top cap + dark separator rings between the 3 full-360° beacon lenses.
+addCylZ(signalTowerGrp, 0.062, 0.014, [0, 0, 0.945], MAT.darkSteel);
+addCylZ(signalTowerGrp, 0.062, 0.010, [0, 0, 1.055], MAT.darkSteel);
+addCylZ(signalTowerGrp, 0.062, 0.010, [0, 0, 1.165], MAT.darkSteel);
+addCylZ(signalTowerGrp, 0.062, 0.014, [0, 0, 1.275], MAT.darkSteel);
+
+const signalSpec = {
+  red: { z: 1.22, onColor: 0xff3b3b, offColor: 0x3a1416, emissive: 0xff2222 },
+  amber: { z: 1.11, onColor: 0xffc42e, offColor: 0x3a2c12, emissive: 0xffaa00 },
+  green: { z: 1.00, onColor: 0x28eb7a, offColor: 0x103320, emissive: 0x18e06c },
+};
+const signalMaterials = {
+  red: new THREE.MeshStandardMaterial({
+    color: signalSpec.red.onColor,
+    emissive: signalSpec.red.emissive,
+    emissiveIntensity: 2.2,
+    roughness: 0.22,
+    metalness: 0.05,
+  }),
+  amber: new THREE.MeshStandardMaterial({
+    color: signalSpec.amber.offColor,
+    emissive: signalSpec.amber.emissive,
+    emissiveIntensity: 0.05,
+    roughness: 0.22,
+    metalness: 0.05,
+  }),
+  green: new THREE.MeshStandardMaterial({
+    color: signalSpec.green.offColor,
+    emissive: signalSpec.green.emissive,
+    emissiveIntensity: 0.05,
+    roughness: 0.22,
+    metalness: 0.05,
+  }),
+};
+for (const key of ['red', 'amber', 'green']) {
+  const lens = addCylZ(signalTowerGrp, 0.056, 0.044, [0, 0, signalSpec[key].z], signalMaterials[key]);
+  lens.castShadow = false;
+}
+const signalGlowLight = new THREE.PointLight(signalSpec.red.onColor, 1.1, 1.8);
+signalGlowLight.position.set(0, -0.10, signalSpec.red.z);
+signalTowerGrp.add(signalGlowLight);
+
+function setStationSignal(color) {
+  state.stationSignal = color;
+  for (const key of ['red', 'amber', 'green']) {
+    const active = key === color;
+    const mat = signalMaterials[key];
+    mat.color.setHex(active ? signalSpec[key].onColor : signalSpec[key].offColor);
+    mat.emissiveIntensity = active ? 2.4 : 0.04;
+  }
+  signalGlowLight.color.setHex(signalSpec[color].onColor);
+  signalGlowLight.position.z = signalSpec[color].z;
+}
+
+function buildCarBiw(serial) {
+  const grp = new THREE.Group();
+  // Skid runners riding cleanly on top of the car conveyor deck (CAR_CONVEYOR_DECK_Z = 0.042).
+  addBox(grp, [0.62, 0.032, 0.012], [0, -0.26, CAR_CONVEYOR_DECK_Z + 0.012], MAT.darkSteel);
+  addBox(grp, [0.62, 0.032, 0.012], [0, 0.26, CAR_CONVEYOR_DECK_Z + 0.012], MAT.darkSteel);
+  for (const [sx, sy] of [[-0.55, -0.26], [-0.55, 0.26], [0.55, -0.26], [0.55, 0.26]]) {
+    addCylZ(grp, 0.040, 0.092, [sx, sy, 0.152], MAT.safetyYellow);
+  }
+  for (const [pos, size] of [
+    [[0, 0, 0.245], [0.72, 0.34, 0.025]],
+    [[0.51, 0, 0.42], [0.21, 0.34, 0.15]],
+    [[-0.51, 0, 0.45], [0.21, 0.34, 0.18]],
+    [[-0.02, 0, 0.838], [0.35, 0.34, 0.022]],
+    // Right (-Y) door aperture (CAR_DOOR_REL_Y[0] = -0.34)
+    [[0, CAR_DOOR_REL_Y[0], 0.265], [0.31, 0.034, 0.028]],
+    [[0.315, CAR_DOOR_REL_Y[0], 0.555], [0.032, 0.034, 0.275]],
+    [[-0.315, CAR_DOOR_REL_Y[0], 0.555], [0.032, 0.034, 0.275]],
+    [[0, CAR_DOOR_REL_Y[0], 0.838], [0.35, 0.034, 0.022]],
+    // Left (+Y) door aperture (CAR_DOOR_REL_Y[1] = +0.34)
+    [[0, CAR_DOOR_REL_Y[1], 0.265], [0.31, 0.034, 0.028]],
+    [[0.315, CAR_DOOR_REL_Y[1], 0.555], [0.032, 0.034, 0.275]],
+    [[-0.315, CAR_DOOR_REL_Y[1], 0.555], [0.032, 0.034, 0.275]],
+    [[0, CAR_DOOR_REL_Y[1], 0.838], [0.35, 0.034, 0.022]],
+  ]) {
+    addBox(grp, size, pos, MAT.carBiwWhite);
+  }
+  addBox(grp, [0.008, 0.30, 0.16], [0.31, 0, 0.68], MAT.glass, [0, -0.62, 0]);
+  addBox(grp, [0.008, 0.30, 0.14], [-0.36, 0, 0.69], MAT.glass, [0, 0.72, 0]);
+  for (const dy of CAR_DOOR_REL_Y) {
+    addBox(grp, [0.012, 0.018, 0.006], [0.264, dy, 0.52 - 0.042], MAT.darkSteel);
+    addBox(grp, [0.012, 0.018, 0.006], [0.264, dy, 0.38 - 0.042], MAT.darkSteel);
+    addBox(grp, [0.010, 0.016, 0.016], [-0.264, dy, 0.45], MAT.darkSteel);
+  }
+
+  const badgeMat = new THREE.MeshBasicMaterial({
+    map: makeIdBadgeTexture(`BIW-${String(serial).padStart(2, '0')}`, '#1a2330', '#e8eef7'),
+    toneMapped: false,
+  });
+  const badge = new THREE.Mesh(new THREE.PlaneGeometry(0.28, 0.12), badgeMat);
+  badge.position.set(0.0, 0.0, 0.87);
+  badge.rotation.x = -Math.PI / 2;
+  grp.add(badge);
+  return { grp, badgeMat };
+}
+
+const CAR_POOL_SIZE = 3;
+/** @type {{ id: number, serial: number, grp: THREE.Group, badgeMat: THREE.MeshBasicMaterial, status: 'free'|'waiting'|'arriving'|'station'|'departing', x: number, yOffset: number, fittedDoorIds: (number|null)[] }[]} */
+const carPool = [];
+for (let i = 0; i < CAR_POOL_SIZE; i++) {
+  const { grp, badgeMat } = buildCarBiw(i + 1);
+  grp.visible = false;
+  worldRoot.add(grp);
+  carPool.push({
+    id: i,
+    serial: i + 1,
+    grp,
+    badgeMat,
+    status: 'free',
+    x: 0,
+    yOffset: 0,
+    fittedDoorIds: [null, null],
+  });
+}
+
+function carByStatus(status) {
+  return carPool.find((c) => c.status === status) || null;
+}
+
+function setCarSerial(car, serial) {
+  if (!car) return;
+  car.serial = serial;
+  car.badgeMat.map?.dispose();
+  car.badgeMat.map = makeIdBadgeTexture(`BIW-${String(serial).padStart(2, '0')}`, '#1a2330', '#e8eef7');
+  car.badgeMat.needsUpdate = true;
+}
+
+function releaseCarToPool(car) {
+  if (!car) return;
+  for (let side = 0; side < 2; side++) {
+    if (car.fittedDoorIds[side] != null) {
+      releaseDoorToPool(doorById(car.fittedDoorIds[side]));
+      car.fittedDoorIds[side] = null;
+    }
+  }
+  car.status = 'free';
+  car.x = 0;
+  car.yOffset = 0;
+  car.grp.visible = false;
+}
+
+function acquireCar(serial, status, x, yOffset = 0) {
+  const car = carPool.find((c) => c.status === 'free');
+  if (!car) return null;
+  setCarSerial(car, serial);
+  car.status = status;
+  car.x = x;
+  car.yOffset = yOffset;
+  car.fittedDoorIds = [null, null];
+  car.grp.visible = true;
+  return car;
 }
 
 // --- Analytical 7-DOF Kinematics + Jacobian DLS IK in MuJoCo Frame ---
-function applyJoints(q) {
-  carriageGrp.position.x = q[0];
-  j1Grp.rotation.z = q[1];
-  j2Grp.rotation.y = q[2];
-  j3Grp.rotation.y = q[3];
-  j4Grp.rotation.x = q[4];
-  j5Grp.rotation.y = q[5];
-  j6Grp.rotation.x = q[6];
+function applyJoints(hw, q) {
+  hw.carriageGrp.position.x = q[0];
+  hw.j1Grp.rotation.z = q[1];
+  hw.j2Grp.rotation.y = q[2];
+  hw.j3Grp.rotation.y = q[3];
+  hw.j4Grp.rotation.x = q[4];
+  hw.j5Grp.rotation.y = q[5];
+  hw.j6Grp.rotation.x = q[6];
 }
 
-function forwardKinematics(q) {
-  // Analytical FK in MuJoCo world frame for eoat_suction_site.
-  // Wrist+EOAT vector from J5 pivot along +X_j6 is 0.08 + 0.025 + 0.056 = 0.161 m.
+function forwardKinematics(q, side = 0) {
+  // Analytical FK in MuJoCo world frame for eoat_suction_site on station `side` (0=-Y, 1=+Y).
   const c1 = Math.cos(q[1]), s1 = Math.sin(q[1]);
   const phi23 = q[2] + q[3];
-  // Local (r, z) in J1 plane:
-  // shoulder at (0.06, 0.480)
-  // elbow at shoulder + (0.42*sin(q2), 0.42*cos(q2))
   const rElb = 0.06 + 0.42 * Math.sin(q[2]);
   const zElb = 0.480 + 0.42 * Math.cos(q[2]);
-  // forearm + wrist_roll = 0.38 m along (+cos(phi23), -sin(phi23))
   const rW = rElb + 0.38 * Math.cos(phi23);
   const zW = zElb - 0.38 * Math.sin(phi23);
 
-  // Full 3D rotation chain for wrist (j4 around X, j5 around Y, j6 around X):
   const R1 = new THREE.Matrix4().makeRotationZ(q[1]);
   const R23 = new THREE.Matrix4().makeRotationY(phi23);
   const R4 = new THREE.Matrix4().makeRotationX(q[4]);
@@ -537,7 +756,7 @@ function forwardKinematics(q) {
   const eeOffset = new THREE.Vector3(0.161, 0, 0).applyMatrix4(R_ee);
   const pos = new THREE.Vector3(
     q[0] + rW * c1 + eeOffset.x,
-    rW * s1 + eeOffset.y,
+    ROBOT_Y[side] + rW * s1 + eeOffset.y,
     zW + eeOffset.z
   );
 
@@ -548,19 +767,18 @@ function forwardKinematics(q) {
   return { pos, xAxis, yAxis, zAxis, R_ee };
 }
 
-function computeJacobian(q) {
+function computeJacobian(q, side = 0) {
   const eps = 1e-5;
-  const fk0 = forwardKinematics(q);
+  const fk0 = forwardKinematics(q, side);
   const Jp = Array.from({ length: 3 }, () => new Array(7).fill(0));
   const Jr = Array.from({ length: 3 }, () => new Array(7).fill(0));
   for (let j = 0; j < 7; j++) {
     const qp = q.slice();
     qp[j] += eps;
-    const fkp = forwardKinematics(qp);
+    const fkp = forwardKinematics(qp, side);
     Jp[0][j] = (fkp.pos.x - fk0.pos.x) / eps;
     Jp[1][j] = (fkp.pos.y - fk0.pos.y) / eps;
     Jp[2][j] = (fkp.pos.z - fk0.pos.z) / eps;
-    // Rotation diff: 0.5 * (x0 x xp + y0 x yp + z0 x zp) / eps
     const dRot = new THREE.Vector3()
       .addScaledVector(new THREE.Vector3().crossVectors(fk0.xAxis, fkp.xAxis), 0.5 / eps)
       .addScaledVector(new THREE.Vector3().crossVectors(fk0.yAxis, fkp.yAxis), 0.5 / eps)
@@ -592,7 +810,7 @@ function solveLinear7x7(A, b) {
   return M.map((row) => row[n]);
 }
 
-function solveIK(targetPos, targetXDir, targetZDir, qSeed, railPref = null) {
+function solveIK(targetPos, targetXDir, targetZDir, qSeed, railPref = null, side = 0) {
   const q = qSeed.slice();
   const xDes = targetXDir.clone().normalize();
   const zDes = targetZDir.clone().addScaledVector(xDes, -targetZDir.dot(xDes)).normalize();
@@ -600,7 +818,7 @@ function solveIK(targetPos, targetXDir, targetZDir, qSeed, railPref = null) {
   const prefRail = railPref !== null ? railPref : targetPos.x;
 
   for (let it = 0; it < 45; it++) {
-    const { Jp, Jr, fk0 } = computeJacobian(q);
+    const { Jp, Jr, fk0 } = computeJacobian(q, side);
     const ePos = new THREE.Vector3().subVectors(targetPos, fk0.pos);
     const eRot = new THREE.Vector3()
       .addScaledVector(new THREE.Vector3().crossVectors(fk0.xAxis, xDes), 0.5)
@@ -687,7 +905,50 @@ function minSingularValue3x7(Jp) {
   return Math.sqrt(minEig);
 }
 
-// --- Simulation State & Pick-and-Fit FSM ---
+// --- Simulation State & Dual-Side Pick-and-Fit FSM ---
+function createStationState(side) {
+  const hw = stationHW[side];
+  const defaultQuat = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), side === 0 ? Math.PI : 0);
+  return {
+    side,
+    hw,
+    label: hw.label,
+    shortLabel: hw.shortLabel,
+    beltTravel: 0.0,
+    doorReady: [false, false],
+    doorOnBelt: [false, false],
+    doorHeldAtWindow: [false, false],
+    waitHoldTimer: 0,
+    eoatDoorId: null,
+    fittedDoorId: null,
+    beltDoorId: [null, null],
+    q: HOME_Q.slice(),
+    qPrev: HOME_Q.slice(),
+    clampNorm: 0.0,
+    phase: 'IDLE',
+    detail: 'Ready to pick door from stock.',
+    activeSlot: 0,
+    vacuumOn: false,
+    clampClosed: false,
+    hingeEngaged: false,
+    latchEngaged: false,
+    fitVerified: false,
+    cycleTime: 0.0,
+    dwellTimer: 0.0,
+    segTraj: null,
+    segDuration: 1.0,
+    segElapsed: 0.0,
+    doorPos: [
+      new THREE.Vector3(STOCK_BAY_X[0], STOCK_DOOR_Y[side], STOCK_DOOR_Z),
+      new THREE.Vector3(STOCK_BAY_X[1], STOCK_DOOR_Y[side], STOCK_DOOR_Z),
+    ],
+    doorQuat: [defaultQuat.clone(), defaultQuat.clone()],
+    fittedSlot: null,
+  };
+}
+
+const stations = [createStationState(0), createStationState(1)];
+
 const state = {
   autoLoop: true,
   stockSlot: 0,
@@ -695,180 +956,207 @@ const state = {
   carXOffset: 0.0,
   carYOffset: 0.0,
   feedMode: 'rack', // 'rack' | 'conveyor'
-  beltSpeed: CONVEYOR_DEFAULT_SPEED, // m/s constant belt velocity (kinematic)
-  beltTravel: 0.0, // integrated belt distance for stripe/roller animation
-  doorReady: [false, false],
-  doorOnBelt: [false, false],
-  doorHeldAtWindow: [false, false], // stopped at pick window awaiting grasp
-  carLineX: 0.0, // BIW station offset along cell X (line feed)
-  carAdvance: null, // { stage, t, dur } | null — stages map to DEPART/CLEAR/ARRIVE phases
+  beltSpeed: CONVEYOR_DEFAULT_SPEED,
+  carBeltTravel: 0.0,
+  stationSignal: 'red', // 'red' | 'amber' | 'green'
+  carLineX: 0.0,
+  carAdvance: null, // { stage, t, dur, departStartX, arriveStartX, stepDx } | null
+  linePhase: null, // null | 'DEPART_CAR' | 'CLEAR_STATION' | 'ARRIVE_BIW'
   pendingPickSlot: null,
-  biwSerial: 1, // increments on each empty BIW arrival (visual proof of new car)
-  waitHoldTimer: 0, // brief hold when door already at window so WAIT_CONVEYOR is visible
-  eoatDoorId: null,
-  fittedDoorId: null,
-  beltDoorId: [null, null], // current head-of-line door instance per lane
-
-  q: HOME_Q.slice(),
-  qPrev: HOME_Q.slice(),
-  clampNorm: 0.0, // 0=open, 1=closed
-
-  phase: 'IDLE',
-  detail: 'Ready to pick door from stock.',
-  activeSlot: 0,
-  vacuumOn: false,
-  clampClosed: false,
-  hingeEngaged: false,
-  latchEngaged: false,
+  biwSerial: 1,
+  nextBiwSerial: 3,
   unlatched: false,
   swingAngle: 0.0,
-  fitVerified: false,
   completedCycles: 0,
-  cycleTime: 0.0,
-
   dwellTimer: 0.6,
-  segTraj: null,
-  segDuration: 1.0,
-  segElapsed: 0.0,
-
-  // Lane mirrors for IK / telemetry (track the pick-target or carried/fitted door for that bay).
-  doorPos: [
-    new THREE.Vector3(STOCK_BAY_X[0], STOCK_DOOR_Y, STOCK_DOOR_Z),
-    new THREE.Vector3(STOCK_BAY_X[1], STOCK_DOOR_Y, STOCK_DOOR_Z),
-  ],
-  doorQuat: [
-    new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), Math.PI),
-    new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), Math.PI),
-  ],
-  fittedSlot: null,
+  biwDoneCounted: false,
 };
 
+function primaryStation() {
+  return stations[0];
+}
+
+function cellPhase() {
+  if (state.linePhase) return state.linePhase;
+  const s0 = stations[0].phase;
+  const s1 = stations[1].phase;
+  if (s0 === s1) return s0;
+  if (s0 !== 'IDLE' && s0 !== 'DONE') return s0;
+  if (s1 !== 'IDLE' && s1 !== 'DONE') return s1;
+  return s0 === 'DONE' && s1 === 'DONE' ? 'DONE' : s0;
+}
+
+function allStationsDone() {
+  return stations.every((st) => st.phase === 'DONE');
+}
+
+function allStationsFitted() {
+  return stations.every((st) => st.fittedSlot !== null);
+}
+
+function anyStationFitted() {
+  return stations.some((st) => st.fittedSlot !== null);
+}
+
+function isIdleLike() {
+  if (state.linePhase) return false;
+  return stations.every((st) => st.phase === 'IDLE' || st.phase === 'DONE');
+}
+
+function isCycleBusy() {
+  return !isIdleLike();
+}
+
+function isCarryingDoor() {
+  return stations.some((st) => st.vacuumOn && st.eoatDoorId != null);
+}
+
 function carWorldX() {
+  const stCar = carByStatus('station');
+  if (stCar) return stCar.x + state.carXOffset;
   return state.carXOffset + state.carLineX;
 }
 
-function doorById(id) {
-  return id == null ? null : doorPool.find((d) => d.id === id) || null;
+function computeStationSignal() {
+  if (state.linePhase === 'DEPART_CAR' || state.linePhase === 'CLEAR_STATION' || allStationsDone()) {
+    return 'green';
+  }
+  if (
+    state.linePhase === 'ARRIVE_BIW'
+    || (stations.some((st) => st.phase === 'VERIFY_SETTLED')
+      && stations.every((st) => st.phase === 'VERIFY_SETTLED' || st.phase === 'DONE'))
+  ) {
+    return 'amber';
+  }
+  return 'red';
 }
 
-function syncLaneFlags(slot) {
-  const belt = doorById(state.beltDoorId[slot]);
-  state.doorOnBelt[slot] = !!(belt && belt.status === 'belt');
-  state.doorReady[slot] = !!(belt && belt.ready);
-  state.doorHeldAtWindow[slot] = !!(belt && belt.heldAtWindow);
+function stockDoorQuat(side) {
+  return new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), side === 0 ? Math.PI : 0);
+}
+
+function syncLaneFlags(st, slot) {
+  const belt = doorById(st.beltDoorId[slot]);
+  st.doorOnBelt[slot] = !!(belt && belt.status === 'belt');
+  st.doorReady[slot] = !!(belt && belt.ready);
+  st.doorHeldAtWindow[slot] = !!(belt && belt.heldAtWindow);
   if (belt && belt.status === 'belt') {
-    state.doorPos[slot].copy(belt.pos);
-    state.doorQuat[slot].copy(belt.quat);
+    st.doorPos[slot].copy(belt.pos);
+    st.doorQuat[slot].copy(belt.quat);
   }
 }
 
 function syncDoorMeshes() {
-  for (const d of doorPool) {
-    if (d.status === 'free') {
-      if (d.mesh.parent !== worldRoot) worldRoot.add(d.mesh);
-      d.mesh.visible = false;
-      continue;
-    }
-    d.mesh.visible = true;
-    // While parented to the EOAT, the robot hierarchy drives the mesh — don't stomp local pose.
-    if (d.status === 'eoat' && d.mesh.parent === eoatGrp) {
-      continue;
-    }
-    if (d.mesh.parent !== worldRoot) worldRoot.add(d.mesh);
-    d.mesh.position.copy(d.pos);
-    d.mesh.quaternion.copy(d.quat);
-  }
-  carGrp.position.set(carWorldX(), CAR_BASE_Y + state.carYOffset, 0);
   const onConveyor = state.feedMode === 'conveyor';
-  conveyorGrp.visible = onConveyor;
-  rackGrp.visible = !onConveyor;
-}
-
-function clearAllDoorsToPool() {
-  for (const d of doorPool) releaseDoorToPool(d);
-  state.beltDoorId = [null, null];
-  state.eoatDoorId = null;
-  state.fittedDoorId = null;
-}
-
-function placeDoorOnRack(slot) {
-  // Rack mode: one parked instance per bay cradle.
-  for (const d of doorsForLane(slot)) {
-    if (d.status === 'belt' || d.status === 'rack') releaseDoorToPool(d);
+  for (const st of stations) {
+    for (const d of st.hw.doorPool) {
+      if (d.status === 'free') {
+        if (d.mesh.parent !== worldRoot) worldRoot.add(d.mesh);
+        d.mesh.visible = false;
+        continue;
+      }
+      d.mesh.visible = true;
+      if (d.status === 'eoat' && d.mesh.parent === st.hw.eoatGrp) {
+        continue;
+      }
+      if (d.mesh.parent !== worldRoot) worldRoot.add(d.mesh);
+      d.mesh.position.copy(d.pos);
+      d.mesh.quaternion.copy(d.quat);
+    }
+    st.hw.conveyorGrp.visible = onConveyor;
+    st.hw.rackGrp.visible = !onConveyor;
   }
-  if (state.beltDoorId[slot] != null) state.beltDoorId[slot] = null;
-  let door = acquireFreeDoor(slot);
-  if (!door) door = doorsForLane(slot)[0];
+  for (const car of carPool) {
+    if (car.status === 'free') {
+      car.grp.visible = false;
+      continue;
+    }
+    car.grp.visible = true;
+    const cx = car.status === 'station' ? car.x + state.carXOffset : car.x;
+    const cy = car.status === 'station' ? CAR_BASE_Y + state.carYOffset : CAR_BASE_Y + car.yOffset;
+    car.grp.position.set(cx, cy, 0);
+  }
+}
+
+function clearStationDoorsToPool(st) {
+  for (const d of st.hw.doorPool) releaseDoorToPool(d);
+  st.beltDoorId = [null, null];
+  st.eoatDoorId = null;
+  st.fittedDoorId = null;
+}
+
+function placeDoorOnRack(st, slot) {
+  for (const d of st.hw.doorPool) {
+    if (d.lane === slot && (d.status === 'belt' || d.status === 'rack')) releaseDoorToPool(d);
+  }
+  if (st.beltDoorId[slot] != null) st.beltDoorId[slot] = null;
+  let door = st.hw.doorPool.find((d) => d.lane === slot && d.status === 'free');
+  if (!door) door = st.hw.doorPool.find((d) => d.lane === slot);
   door.status = 'rack';
   door.heldAtWindow = false;
   door.ready = true;
   door.clearing = false;
-  door.pos.set(STOCK_BAY_X[slot], STOCK_DOOR_Y, STOCK_DOOR_Z);
-  door.quat.setFromAxisAngle(new THREE.Vector3(0, 0, 1), Math.PI);
+  door.pos.set(STOCK_BAY_X[slot], STOCK_DOOR_Y[st.side], STOCK_DOOR_Z);
+  door.quat.copy(stockDoorQuat(st.side));
   door.mesh.visible = true;
-  state.beltDoorId[slot] = null;
-  state.doorOnBelt[slot] = false;
-  state.doorReady[slot] = true;
-  state.doorHeldAtWindow[slot] = false;
-  state.doorPos[slot].copy(door.pos);
-  state.doorQuat[slot].copy(door.quat);
-  doors[slot] = door.mesh;
+  st.beltDoorId[slot] = null;
+  st.doorOnBelt[slot] = false;
+  st.doorReady[slot] = true;
+  st.doorHeldAtWindow[slot] = false;
+  st.doorPos[slot].copy(door.pos);
+  st.doorQuat[slot].copy(door.quat);
 }
 
-function effectiveConveyorSlot() {
-  if (isLineFeedPhase(state.phase) && state.pendingPickSlot != null) {
+function effectiveConveyorSlot(st) {
+  if (state.linePhase && state.pendingPickSlot != null) {
     return state.pendingPickSlot;
   }
-  if (isCycleBusy() && state.phase !== 'HOMING') {
-    return state.activeSlot;
+  if (st.phase !== 'IDLE' && st.phase !== 'DONE' && st.phase !== 'HOMING') {
+    return st.activeSlot;
   }
   return state.stockSlot;
 }
 
-function spawnDoorOnConveyor(slot, { forceNew = false, spawnX = null } = {}) {
-  // Kinematic spawn of a distinct pool instance upstream (does not reuse EOAT/fitted meshes).
-  const existing = doorById(state.beltDoorId[slot]);
+function spawnDoorOnConveyor(st, slot, { forceNew = false, spawnX = null } = {}) {
+  const existing = doorById(st.beltDoorId[slot]);
   if (existing && existing.status === 'belt' && !existing.clearing && !forceNew) {
-    syncLaneFlags(slot);
+    syncLaneFlags(st, slot);
     return existing;
   }
   if (existing && existing.status === 'belt' && !existing.clearing && forceNew) {
-    // Keep existing; caller wants an additional door — only one head-of-line per lane.
-    syncLaneFlags(slot);
+    syncLaneFlags(st, slot);
     return existing;
   }
 
   const targetX = spawnX !== null ? spawnX : CONVEYOR_UPSTREAM_SPAWN_X;
-  const activeBelt = doorPool.filter((d) => d.status === 'belt');
+  const activeBelt = st.hw.doorPool.filter((d) => d.status === 'belt');
   const minBeltX = activeBelt.length ? Math.min(...activeBelt.map((d) => d.pos.x)) : Infinity;
   if (minBeltX - targetX < CONVEYOR_MIN_DOOR_GAP) {
-    // Wait until upstream space clears so two doors never spawn overlapping.
-    syncLaneFlags(slot);
+    syncLaneFlags(st, slot);
     return null;
   }
 
-  const door = acquireFreeDoor(slot);
+  const door = st.hw.doorPool.find((d) => d.lane === slot && d.status === 'free') || null;
   if (!door) {
-    console.warn(`[conveyor] door pool exhausted for lane ${slot}`);
-    syncLaneFlags(slot);
+    console.warn(`[conveyor side ${st.side}] door pool exhausted for lane ${slot}`);
+    syncLaneFlags(st, slot);
     return null;
   }
   door.status = 'belt';
   door.heldAtWindow = false;
   door.ready = false;
   door.clearing = false;
-  door.pos.set(targetX, STOCK_DOOR_Y, CONVEYOR_DOOR_Z);
-  door.quat.setFromAxisAngle(new THREE.Vector3(0, 0, 1), Math.PI);
+  door.pos.set(targetX, STOCK_DOOR_Y[st.side], CONVEYOR_DOOR_Z);
+  door.quat.copy(stockDoorQuat(st.side));
   door.mesh.visible = true;
-  state.beltDoorId[slot] = door.id;
-  doors[slot] = door.mesh;
-  syncLaneFlags(slot);
+  st.beltDoorId[slot] = door.id;
+  syncLaneFlags(st, slot);
   return door;
 }
 
-function isDoorReady(slot) {
+function isDoorReady(st, slot) {
   if (state.feedMode !== 'conveyor') return true;
-  const belt = doorById(state.beltDoorId[slot]);
+  const belt = doorById(st.beltDoorId[slot]);
   return !!(belt && belt.status === 'belt' && !belt.clearing && belt.ready);
 }
 
@@ -877,83 +1165,71 @@ function beltVelocity() {
 }
 
 function conveyorBeltRunning() {
-  // Continuous line: belt keeps scrolling in Conveyor mode, including during car feed.
-  if (state.feedMode !== 'conveyor') return false;
-  return true;
+  return state.feedMode === 'conveyor';
 }
 
-function updateBeltVisuals(dt, running) {
+function updateBeltVisuals(st, dt, running) {
   const v = running ? beltVelocity() : 0;
-  state.beltTravel += v * dt;
-  // PlaneGeometry maps U=[0..BELT_UV_REPEAT_X] along +X; negative offset.x scrolls +X in sync with doors.
-  const uvShift = (state.beltTravel * BELT_UV_REPEAT_X) / BELT_LENGTH_M;
-  beltScrollTexture.offset.x = ((-uvShift % 1) + 1) % 1;
-  beltScrollTexture.needsUpdate = true;
-  const omega = v / rollerRadius; // matching under-deck roller radius
-  for (const roller of conveyorRollers) {
+  st.beltTravel += v * dt;
+  const uvShift = (st.beltTravel * BELT_UV_REPEAT_X) / BELT_LENGTH_M;
+  st.hw.beltScrollTexture.offset.x = ((-uvShift % 1) + 1) % 1;
+  st.hw.beltScrollTexture.needsUpdate = true;
+  const omega = v / st.hw.rollerRadius;
+  for (const roller of st.hw.conveyorRollers) {
     roller.rotation.y += omega * dt;
   }
 }
 
-/**
- * Conveyor kinematics (browser twin — rigid kinematic drive, not MuJoCo contacts):
- *   x_door' = v_belt  while on belt and not held at window (clamped by CONVEYOR_MIN_DOOR_GAP behind lead door)
- *   at pick window: clamp, v_rel=0, ready/held
- *   after grasp: EOAT owns that instance; a NEW pool door spawns upstream once space clears
- * Arrival time from spawn ≈ (pickX - spawnX) / v_belt
- */
-function updateConveyor(dt) {
+function updateStationConveyor(st, dt) {
   if (state.feedMode !== 'conveyor') {
-    updateBeltVisuals(dt, false);
+    updateBeltVisuals(st, dt, false);
     return;
   }
   const running = conveyorBeltRunning();
   const v = beltVelocity();
-  updateBeltVisuals(dt, running);
+  updateBeltVisuals(st, dt, running);
 
-  const targetSlot = effectiveConveyorSlot();
-  // When Bay 1 (downstream at +0.34) is active, release any Bay 0 door blocking -0.34 so it clears +X.
+  const targetSlot = effectiveConveyorSlot(st);
   if (targetSlot === 1) {
-    const door0 = doorById(state.beltDoorId[0]);
+    const door0 = doorById(st.beltDoorId[0]);
     if (door0 && door0.status === 'belt' && !door0.clearing) {
       door0.clearing = true;
       door0.heldAtWindow = false;
       door0.ready = false;
-      state.beltDoorId[0] = null;
+      st.beltDoorId[0] = null;
     }
   }
 
-  // Ensure the active bay has a belt door (and Bay 1 is populated when Bay 0 is active, behind or ahead safely).
-  const activeBelt = doorById(state.beltDoorId[targetSlot]);
+  const activeBelt = doorById(st.beltDoorId[targetSlot]);
   if (!activeBelt || activeBelt.status !== 'belt' || activeBelt.clearing) {
-    spawnDoorOnConveyor(targetSlot);
+    spawnDoorOnConveyor(st, targetSlot);
   }
   if (targetSlot === 0) {
-    const door1 = doorById(state.beltDoorId[1]);
+    const door1 = doorById(st.beltDoorId[1]);
     if (!door1 || door1.status !== 'belt') {
-      spawnDoorOnConveyor(1);
+      spawnDoorOnConveyor(st, 1);
     }
   }
 
-  // Only pin the pick-target during approach — not during swing/fit/return.
-  const pinningPickDoor = (state.phase === 'PRE_PICK' || state.phase === 'APPROACH_PICK')
-    && state.eoatDoorId == null;
+  const pinningPickDoor = (st.phase === 'PRE_PICK' || st.phase === 'APPROACH_PICK')
+    && st.eoatDoorId == null;
 
-  // Process front-most door first so trailing doors maintain >= CONVEYOR_MIN_DOOR_GAP (never overlap).
-  const beltDoors = doorPool
+  const beltDoors = st.hw.doorPool
     .filter((d) => d.status === 'belt')
     .sort((a, b) => b.pos.x - a.pos.x);
 
+  const stockY = STOCK_DOOR_Y[st.side];
+  const qStock = stockDoorQuat(st.side);
   let aheadX = Infinity;
   for (const belt of beltDoors) {
     const slot = belt.lane;
     const pickX = STOCK_BAY_X[slot];
     const maxAllowedX = aheadX - CONVEYOR_MIN_DOOR_GAP;
 
-    if (!belt.clearing && pinningPickDoor && state.activeSlot === slot && state.beltDoorId[slot] === belt.id) {
+    if (!belt.clearing && pinningPickDoor && st.activeSlot === slot && st.beltDoorId[slot] === belt.id) {
       const x = Math.min(pickX, maxAllowedX);
-      belt.pos.set(x, STOCK_DOOR_Y, CONVEYOR_DOOR_Z);
-      belt.quat.setFromAxisAngle(new THREE.Vector3(0, 0, 1), Math.PI);
+      belt.pos.set(x, stockY, CONVEYOR_DOOR_Z);
+      belt.quat.copy(qStock);
       belt.ready = Math.abs(x - pickX) <= CONVEYOR_PICK_TOL;
       belt.heldAtWindow = belt.ready;
       aheadX = x;
@@ -962,7 +1238,7 @@ function updateConveyor(dt) {
 
     if (!belt.clearing && belt.heldAtWindow) {
       const x = Math.min(pickX, maxAllowedX);
-      belt.pos.set(x, STOCK_DOOR_Y, CONVEYOR_DOOR_Z);
+      belt.pos.set(x, stockY, CONVEYOR_DOOR_Z);
       belt.ready = Math.abs(x - pickX) <= CONVEYOR_PICK_TOL;
       aheadX = x;
       continue;
@@ -991,52 +1267,122 @@ function updateConveyor(dt) {
       belt.ready = !belt.clearing && Math.abs(x - pickX) <= CONVEYOR_PICK_TOL;
     }
 
-    belt.pos.set(x, STOCK_DOOR_Y, CONVEYOR_DOOR_Z);
-    belt.quat.setFromAxisAngle(new THREE.Vector3(0, 0, 1), Math.PI);
+    belt.pos.set(x, stockY, CONVEYOR_DOOR_Z);
+    belt.quat.copy(qStock);
     aheadX = x;
   }
 
-  syncLaneFlags(0);
-  syncLaneFlags(1);
+  syncLaneFlags(st, 0);
+  syncLaneFlags(st, 1);
 }
 
-function ensureUpstreamBeltDoor(slot, { forceRespawnUpstream = false } = {}) {
-  // Guarantee a distinct belt door for the next pick; optionally shove it back upstream
-  // so WAIT_CONVEYOR is a real step instead of an instant hand-off.
-  let belt = doorById(state.beltDoorId[slot]);
+function updateAllConveyors(dt) {
+  for (const st of stations) {
+    updateStationConveyor(st, dt);
+  }
+}
+
+function ensureUpstreamBeltDoor(st, slot, { forceRespawnUpstream = false } = {}) {
+  let belt = doorById(st.beltDoorId[slot]);
   if (!belt || belt.status !== 'belt' || belt.clearing) {
-    belt = spawnDoorOnConveyor(slot, { forceNew: false });
+    belt = spawnDoorOnConveyor(st, slot, { forceNew: false });
   }
   if (belt && forceRespawnUpstream && (belt.heldAtWindow || belt.ready || belt.pos.x > CONVEYOR_UPSTREAM_SPAWN_X + 0.35)) {
-    const otherActive = doorPool.filter((d) => d.status === 'belt' && d.id !== belt.id);
+    const otherActive = st.hw.doorPool.filter((d) => d.status === 'belt' && d.id !== belt.id);
     const minOtherX = otherActive.length ? Math.min(...otherActive.map((d) => d.pos.x)) : Infinity;
     if (minOtherX - CONVEYOR_UPSTREAM_SPAWN_X >= CONVEYOR_MIN_DOOR_GAP) {
       belt.heldAtWindow = false;
       belt.ready = false;
       belt.clearing = false;
-      belt.pos.set(CONVEYOR_UPSTREAM_SPAWN_X, STOCK_DOOR_Y, CONVEYOR_DOOR_Z);
-      syncLaneFlags(slot);
+      belt.pos.set(CONVEYOR_UPSTREAM_SPAWN_X, STOCK_DOOR_Y[st.side], CONVEYOR_DOOR_Z);
+      syncLaneFlags(st, slot);
     }
   }
   return belt;
 }
 
+function updateCarBeltVisuals(dx) {
+  state.carBeltTravel += dx;
+  const uvShift = (state.carBeltTravel * CAR_BELT_UV_REPEAT_X) / CAR_BELT_LENGTH_M;
+  carBeltScrollTexture.offset.x = ((-uvShift % 1) + 1) % 1;
+  carBeltScrollTexture.needsUpdate = true;
+  const dTheta = dx / carRollerRadius;
+  for (const roller of carConveyorRollers) {
+    roller.rotation.y += dTheta;
+  }
+}
+
+function updateCarConveyor(dt) {
+  setStationSignal(computeStationSignal());
+  const waitCar = carByStatus('waiting');
+  let beltDx = 0;
+  if (waitCar) {
+    const arrCar = carByStatus('arriving');
+    const stCar = carByStatus('station');
+    const aheadCar = arrCar || stCar;
+    const maxAllowedX = Math.min(CAR_WAIT_X, aheadCar ? aheadCar.x - CAR_MIN_GAP : CAR_WAIT_X);
+    if (waitCar.x < maxAllowedX) {
+      const nextX = Math.min(waitCar.x + CAR_WAIT_SPEED * state.speedScale * dt, maxAllowedX);
+      beltDx = Math.max(beltDx, nextX - waitCar.x);
+      waitCar.x = nextX;
+    }
+  }
+  if (state.carAdvance && state.carAdvance.stepDx > 0) {
+    beltDx = Math.max(beltDx, state.carAdvance.stepDx);
+    state.carAdvance.stepDx = 0;
+  }
+  updateCarBeltVisuals(beltDx);
+}
+
 function beginCarAdvance(nextSlot) {
-  // Continuous line feed — never resetCell. Explicit multi-step BIW transfer:
-  // DEPART_CAR → CLEAR_STATION → ARRIVE_BIW → WAIT_CONVEYOR / Pick.
   state.pendingPickSlot = nextSlot;
+  const stCar = carByStatus('station');
+  if (stCar) {
+    stCar.status = 'departing';
+    stCar.x = stCar.x + state.carXOffset;
+    stCar.yOffset = state.carYOffset;
+    stCar.fittedDoorIds = [
+      stations[0].fittedDoorId ?? stCar.fittedDoorIds[0] ?? null,
+      stations[1].fittedDoorId ?? stCar.fittedDoorIds[1] ?? null,
+    ];
+  }
+  for (const st of stations) {
+    st.fittedSlot = null;
+    st.fittedDoorId = null;
+    st.hingeEngaged = false;
+    st.latchEngaged = false;
+    st.fitVerified = false;
+    st.segTraj = null;
+    st.waitHoldTimer = 0;
+  }
+  state.swingAngle = 0;
+  state.unlatched = false;
+  state.biwDoneCounted = false;
+
+  let arrCar = carByStatus('waiting');
+  if (!arrCar) {
+    arrCar = acquireCar(state.nextBiwSerial++, 'arriving', CAR_WAIT_X, 0);
+  } else {
+    arrCar.status = 'arriving';
+  }
+  const spawnX = Math.min(CAR_SPAWN_X, (arrCar ? arrCar.x : CAR_WAIT_X) - CAR_MIN_GAP);
+  acquireCar(state.nextBiwSerial++, 'waiting', spawnX, 0);
+
   state.carAdvance = {
     stage: 'depart',
     t: 0,
-    dur: Math.max(1.6, 2.6 / state.speedScale),
+    dur: Math.max(1.0, 1.25 / state.speedScale),
+    departStartX: stCar ? stCar.x : 0,
+    arriveStartX: arrCar ? arrCar.x : CAR_WAIT_X,
+    stepDx: 0,
   };
-  state.phase = 'DEPART_CAR';
-  state.segTraj = null;
-  state.waitHoldTimer = 0;
-  const fittedId = state.fittedDoorId ?? '?';
-  state.detail = `DEPART — BIW-${String(state.biwSerial).padStart(2, '0')} + fitted door #${fittedId} leaving station (+X).`;
-  state.unlatched = false;
-  state.latchEngaged = true;
+  state.linePhase = 'DEPART_CAR';
+  setStationSignal('green');
+  const nextLabel = `BIW-${String(arrCar?.serial ?? state.biwSerial + 1).padStart(2, '0')}`;
+  for (const st of stations) {
+    st.phase = 'DEPART_CAR';
+    st.detail = `GREEN SIGNAL — BIW-${String(state.biwSerial).padStart(2, '0')} (R+L doors) departing; ${nextLabel} advancing.`;
+  }
 }
 
 function updateCarAdvance(dt) {
@@ -1046,70 +1392,81 @@ function updateCarAdvance(dt) {
   const u = Math.min(1, adv.t / adv.dur);
   const ease = 0.5 * (1 - Math.cos(Math.PI * u));
   const next = state.pendingPickSlot ?? state.stockSlot;
+  const depCar = carByStatus('departing');
+  const arrCar = carByStatus('arriving');
+  const prevArrX = arrCar ? arrCar.x : 0;
 
   if (adv.stage === 'depart') {
-    state.phase = 'DEPART_CAR';
-    state.carLineX = THREE.MathUtils.lerp(0, CAR_LINE_DEPART_X, ease);
+    state.linePhase = 'DEPART_CAR';
+    if (depCar) depCar.x = THREE.MathUtils.lerp(adv.departStartX, 1.65, ease);
+    if (arrCar) arrCar.x = THREE.MathUtils.lerp(adv.arriveStartX, -1.25, ease);
+    state.carLineX = arrCar ? arrCar.x : 0;
+    adv.stepDx = Math.max(0, (arrCar ? arrCar.x : 0) - prevArrX);
     if (u >= 1) {
-      // Fitted door rides off with the BIW, then recycles into the pool (off-camera).
-      const fitted = doorById(state.fittedDoorId);
-      releaseDoorToPool(fitted);
-      state.fittedDoorId = null;
-      state.fittedSlot = null;
-      state.hingeEngaged = false;
-      state.latchEngaged = false;
-      state.fitVerified = false;
-      state.swingAngle = 0;
-      carGrp.visible = false;
       adv.stage = 'clear';
       adv.t = 0;
-      adv.dur = Math.max(0.85, 1.35 / state.speedScale);
-      state.phase = 'CLEAR_STATION';
-      // Ensure a distinct next door exists while the station is empty (never recycle the fitted mesh).
-      if (state.feedMode === 'conveyor') {
-        let belt = doorById(state.beltDoorId[next]);
-        if (!belt || belt.status !== 'belt') {
-          // Mid-cycle spawn was missed — release a fresh pool door upstream now.
-          belt = spawnDoorOnConveyor(next);
-          state.detail = `CLEAR — station empty; door #${belt?.id ?? '?'} released upstream for Bay ${next}.`;
-        } else if (belt.ready || belt.heldAtWindow) {
-          // Door arrived during the previous fit; keep it held — WAIT_CONVEYOR still runs after ARRIVE.
-          state.detail = `CLEAR — station empty; door #${belt.id} held at Bay ${next} window for next BIW.`;
+      adv.dur = Math.max(0.45, 0.55 / state.speedScale);
+      state.linePhase = 'CLEAR_STATION';
+      for (const st of stations) {
+        st.phase = 'CLEAR_STATION';
+        if (state.feedMode === 'conveyor') {
+          let belt = doorById(st.beltDoorId[next]);
+          if (!belt || belt.status !== 'belt' || belt.clearing) {
+            belt = spawnDoorOnConveyor(st, next);
+          }
+          st.detail = `CLEAR — green signal; ${st.shortLabel} door #${belt?.id ?? '?'} staged for next BIW.`;
         } else {
-          state.detail = `CLEAR — station empty; door #${belt.id} still riding toward Bay ${next}.`;
+          placeDoorOnRack(st, next);
+          st.detail = `CLEAR — green signal; ${st.shortLabel} Bay ${next} door staged in rack.`;
         }
-      } else {
-        placeDoorOnRack(next);
-        state.detail = `CLEAR — station empty; Bay ${next} door staged in rack for next BIW.`;
       }
     }
   } else if (adv.stage === 'clear') {
-    state.phase = 'CLEAR_STATION';
+    state.linePhase = 'CLEAR_STATION';
+    if (depCar) depCar.x = THREE.MathUtils.lerp(1.65, 2.40, ease);
+    if (arrCar) arrCar.x = THREE.MathUtils.lerp(-1.25, -0.80, ease);
+    state.carLineX = arrCar ? arrCar.x : 0;
+    adv.stepDx = Math.max(0, (arrCar ? arrCar.x : 0) - prevArrX);
     if (u >= 1) {
-      state.biwSerial += 1;
-      setBiwSerial(state.biwSerial);
-      carGrp.visible = true;
-      state.carLineX = CAR_LINE_ARRIVE_X;
+      if (arrCar) state.biwSerial = arrCar.serial;
       adv.stage = 'arrive';
       adv.t = 0;
-      adv.dur = Math.max(1.6, 2.6 / state.speedScale);
-      state.phase = 'ARRIVE_BIW';
-      state.detail = `ARRIVE — BIW-${String(state.biwSerial).padStart(2, '0')} empty body approaching station (−X) for Bay ${next}.`;
+      adv.dur = Math.max(1.0, 1.25 / state.speedScale);
+      state.linePhase = 'ARRIVE_BIW';
+      for (const st of stations) {
+        st.phase = 'ARRIVE_BIW';
+        st.detail = `ARRIVE — BIW-${String(state.biwSerial).padStart(2, '0')} docking at station; next BIW holding at gate.`;
+      }
     }
   } else if (adv.stage === 'arrive') {
-    state.phase = 'ARRIVE_BIW';
-    state.carLineX = THREE.MathUtils.lerp(CAR_LINE_ARRIVE_X, 0, ease);
+    state.linePhase = 'ARRIVE_BIW';
+    if (depCar) depCar.x = THREE.MathUtils.lerp(2.40, CAR_LINE_DEPART_X, ease);
+    if (arrCar) {
+      arrCar.x = THREE.MathUtils.lerp(-0.80, 0.0, ease);
+      arrCar.yOffset = THREE.MathUtils.lerp(0.0, state.carYOffset, ease);
+      state.carLineX = arrCar.x;
+    }
+    adv.stepDx = Math.max(0, (arrCar ? arrCar.x : 0) - prevArrX);
     if (u >= 1) {
+      if (depCar) releaseCarToPool(depCar);
+      if (arrCar) {
+        arrCar.status = 'station';
+        arrCar.x = 0.0;
+        arrCar.yOffset = state.carYOffset;
+        state.biwSerial = arrCar.serial;
+      }
       state.carLineX = 0;
       state.carAdvance = null;
+      state.linePhase = null;
       const slot = state.pendingPickSlot ?? state.stockSlot;
       state.pendingPickSlot = null;
-      // Leave line-feed phases before startCycle — otherwise isLineFeedPhase() would no-op the pick.
-      state.phase = 'IDLE';
-      state.detail = `BIW-${String(state.biwSerial).padStart(2, '0')} at station — waiting for Bay ${slot} door at pick window.`;
+      setStationSignal('red');
+      for (const st of stations) {
+        st.phase = 'IDLE';
+        st.detail = `BIW-${String(state.biwSerial).padStart(2, '0')} seated (RED signal — next BIW waiting at gate).`;
+      }
       if (state.autoLoop || state.feedMode === 'conveyor') {
-        // Enter WAIT_CONVEYOR (or PRE_PICK in rack) via startCycle — never snap back to same car/door.
-        startCycle(slot);
+        startAllStations(slot);
       } else {
         state.dwellTimer = 0;
       }
@@ -1117,170 +1474,190 @@ function updateCarAdvance(dt) {
   }
 }
 
-function resetCell(keepCompleted = true) {
-  const prevCount = state.completedCycles;
-  state.q = HOME_Q.slice();
-  state.qPrev = HOME_Q.slice();
-  state.clampNorm = 0;
-  state.phase = 'IDLE';
-  state.detail = state.feedMode === 'conveyor'
-    ? 'Conveyor mode — doors ride the belt; each grasp releases a new upstream door.'
-    : 'Ready to pick door from stock.';
-  state.vacuumOn = false;
-  state.clampClosed = false;
-  state.hingeEngaged = false;
-  state.latchEngaged = false;
-  state.unlatched = false;
-  state.swingAngle = 0.0;
-  state.fitVerified = false;
-  state.cycleTime = 0.0;
-  state.segTraj = null;
-  state.fittedSlot = null;
-  state.carLineX = 0;
-  state.carAdvance = null;
-  state.pendingPickSlot = null;
-  state.waitHoldTimer = 0;
-  state.beltTravel = 0;
-  state.eoatDoorId = null;
-  state.fittedDoorId = null;
-  state.dwellTimer = state.autoLoop ? 0.6 : 0.0;
-  state.completedCycles = keepCompleted ? prevCount : 0;
-  // Explicit operator Reset may restart BIW numbering; continuous line feed never calls this mid-cycle.
-  state.biwSerial = 1;
-  setBiwSerial(state.biwSerial);
-  carGrp.visible = true;
-
-  clearAllDoorsToPool();
+function resetStation(st) {
+  st.q = HOME_Q.slice();
+  st.qPrev = HOME_Q.slice();
+  st.clampNorm = 0;
+  st.phase = 'IDLE';
+  st.detail = state.feedMode === 'conveyor'
+    ? 'Conveyor mode — doors ride both belts; robots fit left & right sides.'
+    : 'Ready to pick doors from both stock racks.';
+  st.vacuumOn = false;
+  st.clampClosed = false;
+  st.hingeEngaged = false;
+  st.latchEngaged = false;
+  st.fitVerified = false;
+  st.cycleTime = 0.0;
+  st.segTraj = null;
+  st.fittedSlot = null;
+  st.waitHoldTimer = 0;
+  st.beltTravel = 0;
+  st.eoatDoorId = null;
+  st.fittedDoorId = null;
+  clearStationDoorsToPool(st);
   if (state.feedMode === 'conveyor') {
-    // Spawn Bay 1 (downstream +0.34) ahead of Bay 0 (upstream -0.34) so they never cross or overlap.
-    spawnDoorOnConveyor(1, { spawnX: CONVEYOR_SPAWN_X[1] });
+    spawnDoorOnConveyor(st, 1, { spawnX: CONVEYOR_SPAWN_X[1] });
     if (state.stockSlot === 0) {
-      spawnDoorOnConveyor(0, { spawnX: CONVEYOR_SPAWN_X[0] });
+      spawnDoorOnConveyor(st, 0, { spawnX: CONVEYOR_SPAWN_X[0] });
     }
   } else {
-    placeDoorOnRack(0);
-    placeDoorOnRack(1);
+    placeDoorOnRack(st, 0);
+    placeDoorOnRack(st, 1);
+  }
+}
+
+function resetCell(keepCompleted = true) {
+  const prevCount = state.completedCycles;
+  state.unlatched = false;
+  state.swingAngle = 0.0;
+  state.carLineX = 0;
+  state.carAdvance = null;
+  state.linePhase = null;
+  state.pendingPickSlot = null;
+  state.carBeltTravel = 0;
+  state.biwDoneCounted = false;
+  state.dwellTimer = state.autoLoop ? 0.6 : 0.0;
+  state.completedCycles = keepCompleted ? prevCount : 0;
+
+  for (const car of carPool) {
+    car.fittedDoorIds = [null, null];
+    releaseCarToPool(car);
+  }
+  state.biwSerial = 1;
+  state.nextBiwSerial = 3;
+  acquireCar(1, 'station', 0.0, state.carYOffset);
+  acquireCar(2, 'waiting', -2.85, 0.0);
+  setStationSignal('red');
+  updateCarBeltVisuals(0);
+
+  for (const st of stations) {
+    resetStation(st);
   }
   syncDoorMeshes();
 }
 
-function makeCartesianLine(qStart, pStart, pEnd, xDir, zDir, steps = 20, railPref = null) {
+function makeCartesianLine(qStart, pStart, pEnd, xDir, zDir, steps = 20, railPref = null, side = 0) {
   const pts = [qStart.slice()];
   let qc = qStart.slice();
   for (let i = 1; i <= steps; i++) {
     const a = i / steps;
     const p = new THREE.Vector3().lerpVectors(pStart, pEnd, a);
-    qc = solveIK(p, xDir, zDir, qc, railPref);
+    qc = solveIK(p, xDir, zDir, qc, railPref, side);
     pts.push(qc.slice());
   }
   return pts;
 }
 
-function startCycle(slot) {
-  // Same-side line feed: if a door is already fitted, advance the car body first
-  // rather than stacking another door on the same BIW.
-  if (state.fittedSlot !== null) {
-    beginCarAdvance(slot);
-    return;
-  }
-  if (isLineFeedPhase(state.phase)) return;
-
-  state.activeSlot = slot;
-  state.vacuumOn = false;
-  state.clampClosed = false;
-  state.hingeEngaged = false;
-  state.latchEngaged = false;
-  state.unlatched = false;
-  state.swingAngle = 0.0;
-  state.fitVerified = false;
-  state.cycleTime = 0.0;
-  state.segTraj = null;
+function startStationCycle(st, slot) {
+  if (st.fittedSlot !== null || state.linePhase) return;
+  st.activeSlot = slot;
+  st.vacuumOn = false;
+  st.clampClosed = false;
+  st.hingeEngaged = false;
+  st.latchEngaged = false;
+  st.fitVerified = false;
+  st.cycleTime = 0.0;
+  st.segTraj = null;
 
   if (state.feedMode === 'conveyor') {
-    ensureUpstreamBeltDoor(slot);
-    const belt = doorById(state.beltDoorId[slot]);
+    ensureUpstreamBeltDoor(st, slot);
+    const belt = doorById(st.beltDoorId[slot]);
     const x = belt ? belt.pos.x : CONVEYOR_UPSTREAM_SPAWN_X;
     const dist = Math.max(0, STOCK_BAY_X[slot] - x);
     const eta = beltVelocity() > 1e-6 ? dist / beltVelocity() : 0;
-    state.phase = 'WAIT_CONVEYOR';
-    // Always show WAIT_CONVEYOR, even if the door is already at the window.
-    state.waitHoldTimer = isDoorReady(slot) ? Math.max(0.55, 0.85 / state.speedScale) : 0;
-    state.detail = isDoorReady(slot)
-      ? `WAIT — Bay ${slot} door #${belt?.id ?? '?'} held at pick window on BIW-${String(state.biwSerial).padStart(2, '0')}.`
-      : `WAIT — Bay ${slot} door #${belt?.id ?? '?'} riding belt ${beltVelocity().toFixed(2)} m/s · ~${eta.toFixed(1)} s to window.`;
+    st.phase = 'WAIT_CONVEYOR';
+    st.waitHoldTimer = isDoorReady(st, slot) ? Math.max(0.55, 0.85 / state.speedScale) : 0;
+    st.detail = isDoorReady(st, slot)
+      ? `WAIT — ${st.shortLabel} Bay ${slot} door #${belt?.id ?? '?'} held at window on BIW-${String(state.biwSerial).padStart(2, '0')}.`
+      : `WAIT — ${st.shortLabel} Bay ${slot} door #${belt?.id ?? '?'} riding belt ${beltVelocity().toFixed(2)} m/s · ~${eta.toFixed(1)} s.`;
     return;
   }
-  enterPrePick();
+  enterPrePick(st);
 }
 
-function getStockPickup(slot) {
+function startAllStations(slot) {
+  if (allStationsFitted()) {
+    beginCarAdvance(slot);
+    return;
+  }
+  if (state.linePhase) return;
+  state.unlatched = false;
+  state.swingAngle = 0.0;
+  state.biwDoneCounted = false;
+  for (const st of stations) {
+    if (st.fittedSlot === null) {
+      startStationCycle(st, slot);
+    }
+  }
+}
+
+function getStockPickup(st, slot) {
   const bx = STOCK_BAY_X[slot];
-  // Conveyor doors sit on the belt deck; rack doors stay at cradle height.
   const z = state.feedMode === 'conveyor' ? CONVEYOR_DOOR_Z : STOCK_DOOR_Z;
+  const dirToStockY = st.side === 0 ? -1 : 1;
   return {
-    pos: new THREE.Vector3(bx, STOCK_DOOR_Y + 0.030, z),
-    xDir: new THREE.Vector3(0, -1, 0),
+    pos: new THREE.Vector3(bx, STOCK_DOOR_Y[st.side] - dirToStockY * 0.030, z),
+    xDir: new THREE.Vector3(0, dirToStockY, 0),
     zDir: new THREE.Vector3(0, 0, 1),
   };
 }
 
-function getCarTarget() {
-  return new THREE.Vector3(carWorldX(), CAR_BASE_Y + state.carYOffset + CAR_DOOR_REL_Y, CAR_DOOR_Z);
+function getCarTarget(side = 0) {
+  return new THREE.Vector3(carWorldX(), CAR_BASE_Y + state.carYOffset + CAR_DOOR_REL_Y[side], CAR_DOOR_Z);
 }
 
-function scheduleSeg(pts, dur, phase, detail) {
-  state.segTraj = pts;
-  state.segDuration = Math.max(0.25, dur / state.speedScale);
-  state.segElapsed = 0.0;
-  state.phase = phase;
-  state.detail = detail;
+function scheduleSeg(st, pts, dur, phase, detail) {
+  st.segTraj = pts;
+  st.segDuration = Math.max(0.25, dur / state.speedScale);
+  st.segElapsed = 0.0;
+  st.phase = phase;
+  st.detail = detail;
 }
 
-function enterPrePick() {
-  const pu = getStockPickup(state.activeSlot);
+function enterPrePick(st) {
+  const pu = getStockPickup(st, st.activeSlot);
   const prePos = pu.pos.clone().addScaledVector(pu.xDir, -0.18);
-  const qSeed = state.q.slice();
+  const qSeed = st.q.slice();
   qSeed[0] = pu.pos.x;
-  qSeed[1] = -Math.PI / 2;
-  const qPre = solveIK(prePos, pu.xDir, pu.zDir, qSeed, pu.pos.x);
-  scheduleSeg([state.q.slice(), qPre], 1.15, 'PRE_PICK', `Moving to pre-pick standoff in front of stock door ${state.activeSlot}.`);
+  qSeed[1] = st.side === 0 ? -Math.PI / 2 : Math.PI / 2;
+  const qPre = solveIK(prePos, pu.xDir, pu.zDir, qSeed, pu.pos.x, st.side);
+  scheduleSeg(st, [st.q.slice(), qPre], 1.15, 'PRE_PICK', `${st.shortLabel}: Moving to pre-pick standoff in front of Bay ${st.activeSlot}.`);
 }
 
-function enterApproachPick() {
-  const pu = getStockPickup(state.activeSlot);
-  const fk = forwardKinematics(state.q);
-  const pts = makeCartesianLine(state.q, fk.pos, pu.pos, pu.xDir, pu.zDir, 16, pu.pos.x);
-  scheduleSeg(pts, 0.75, 'APPROACH_PICK', `Linear Cartesian approach to door ${state.activeSlot} pickup pad.`);
+function enterApproachPick(st) {
+  const pu = getStockPickup(st, st.activeSlot);
+  const fk = forwardKinematics(st.q, st.side);
+  const pts = makeCartesianLine(st.q, fk.pos, pu.pos, pu.xDir, pu.zDir, 16, pu.pos.x, st.side);
+  scheduleSeg(st, pts, 0.75, 'APPROACH_PICK', `${st.shortLabel}: Linear approach to door ${st.activeSlot} pickup pad.`);
 }
 
-function findDoorAtPickWindow(slot) {
+function findDoorAtPickWindow(st, slot) {
   const pickX = STOCK_BAY_X[slot];
-  const head = doorById(state.beltDoorId[slot]);
+  const head = doorById(st.beltDoorId[slot]);
   if (head && (head.status === 'belt' || head.status === 'rack') && !head.clearing) return head;
-  const atWindow = doorPool.find((d) => (
+  const atWindow = st.hw.doorPool.find((d) => (
     d.lane === slot
     && (d.status === 'belt' || d.status === 'rack')
     && !d.clearing
     && (d.ready || d.heldAtWindow || Math.abs(d.pos.x - pickX) <= CONVEYOR_PICK_TOL * 3)
   ));
   if (atWindow) return atWindow;
-  const laneBelts = doorPool.filter((d) => d.lane === slot && (d.status === 'belt' || d.status === 'rack') && !d.clearing);
+  const laneBelts = st.hw.doorPool.filter((d) => d.lane === slot && (d.status === 'belt' || d.status === 'rack') && !d.clearing);
   if (!laneBelts.length) return null;
   laneBelts.sort((a, b) => Math.abs(a.pos.x - pickX) - Math.abs(b.pos.x - pickX));
   return laneBelts[0];
 }
 
-function attachDoorMeshToEoat(door) {
-  // Ensure robot joint transforms reflect current state.q before reparenting the door onto EOAT.
-  applyJoints(state.q);
-  eoatGrp.updateMatrixWorld(true);
+function attachDoorMeshToEoat(st, door) {
+  applyJoints(st.hw, st.q);
+  st.hw.eoatGrp.updateMatrixWorld(true);
   if (door.mesh.parent !== worldRoot) {
     worldRoot.attach(door.mesh);
   }
   door.mesh.position.copy(door.pos);
   door.mesh.quaternion.copy(door.quat);
   door.mesh.updateMatrixWorld(true);
-  eoatGrp.attach(door.mesh);
+  st.hw.eoatGrp.attach(door.mesh);
   door.mesh.updateMatrixWorld(true);
 }
 
@@ -1293,152 +1670,161 @@ function detachDoorMeshToWorld(door) {
   door.quat.copy(door.mesh.quaternion);
 }
 
-function enterGrasp() {
-  state.phase = 'GRASP';
-  state.clampClosed = true;
-  const slot = state.activeSlot;
+function enterGrasp(st) {
+  st.phase = 'GRASP';
+  st.clampClosed = true;
+  const slot = st.activeSlot;
 
-  // Must bind a real door instance — never claim vacuum success without a payload mesh.
-  let picked = findDoorAtPickWindow(slot);
+  let picked = findDoorAtPickWindow(st, slot);
   if (!picked && state.feedMode === 'conveyor') {
-    picked = spawnDoorOnConveyor(slot);
+    picked = spawnDoorOnConveyor(st, slot);
     if (picked) {
-      picked.pos.set(STOCK_BAY_X[slot], STOCK_DOOR_Y, CONVEYOR_DOOR_Z);
+      picked.pos.set(STOCK_BAY_X[slot], STOCK_DOOR_Y[st.side], CONVEYOR_DOOR_Z);
       picked.heldAtWindow = true;
       picked.ready = true;
     }
   }
   if (!picked) {
-    state.vacuumOn = false;
-    state.clampClosed = false;
-    state.detail = `Grasp failed — no door available at Bay ${slot} pick window.`;
-    state.segTraj = null;
-    state.dwellTimer = 0.2;
+    st.vacuumOn = false;
+    st.clampClosed = false;
+    st.detail = `${st.shortLabel}: Grasp failed — no door at Bay ${slot} window.`;
+    st.segTraj = null;
+    st.dwellTimer = 0.2;
     return;
   }
 
   picked.status = 'eoat';
   picked.heldAtWindow = false;
   picked.ready = false;
-  state.eoatDoorId = picked.id;
-  if (state.beltDoorId[slot] === picked.id) state.beltDoorId[slot] = null;
-  state.doorOnBelt[slot] = false;
-  state.doorReady[slot] = false;
-  state.doorHeldAtWindow[slot] = false;
-  state.vacuumOn = true;
+  st.eoatDoorId = picked.id;
+  if (st.beltDoorId[slot] === picked.id) st.beltDoorId[slot] = null;
+  st.doorOnBelt[slot] = false;
+  st.doorReady[slot] = false;
+  st.doorHeldAtWindow[slot] = false;
+  st.vacuumOn = true;
 
-  // Snap mesh onto EOAT hierarchy so the door physically leaves the belt with the arm.
-  attachDoorMeshToEoat(picked);
-  state.doorPos[slot].copy(picked.pos);
-  state.doorQuat[slot].copy(picked.quat);
+  attachDoorMeshToEoat(st, picked);
+  st.doorPos[slot].copy(picked.pos);
+  st.doorQuat[slot].copy(picked.quat);
 
   if (state.feedMode === 'conveyor') {
-    const next = spawnDoorOnConveyor(slot);
-    state.detail = `Vacuum ON — grasped door #${picked.id} (Bay ${slot}). New door #${next?.id ?? '?'} released upstream.`;
+    const next = spawnDoorOnConveyor(st, slot);
+    st.detail = `${st.shortLabel}: Vacuum ON — grasped #${picked.id}. Next #${next?.id ?? '?'} upstream.`;
   } else {
-    state.detail = `Vacuum ON + clamp jaws closed on door ${slot} (#${picked.id}).`;
+    st.detail = `${st.shortLabel}: Vacuum ON + clamp locked on door #${picked.id}.`;
   }
-  state.segTraj = null;
-  state.dwellTimer = 0.35 / state.speedScale;
+  st.segTraj = null;
+  st.dwellTimer = 0.35 / state.speedScale;
 }
 
-function enterLift() {
-  const fk = forwardKinematics(state.q);
-  const xDir = new THREE.Vector3(0, -1, 0);
+function enterLift(st) {
+  const fk = forwardKinematics(st.q, st.side);
+  const xDir = new THREE.Vector3(0, st.side === 0 ? -1 : 1, 0);
   const zDir = new THREE.Vector3(0, 0, 1);
-  const pts = makeCartesianLine(state.q, fk.pos, fk.pos.clone().add(new THREE.Vector3(0, 0, 0.075)), xDir, zDir, 14, fk.pos.x);
-  scheduleSeg(pts, 0.65, 'LIFT_FROM_STOCK', `Lifting door ${state.activeSlot} +7.5 cm clear of stock rack cradle.`);
+  const pts = makeCartesianLine(st.q, fk.pos, fk.pos.clone().add(new THREE.Vector3(0, 0, 0.075)), xDir, zDir, 14, fk.pos.x, st.side);
+  scheduleSeg(st, pts, 0.65, 'LIFT_FROM_STOCK', `${st.shortLabel}: Lifting door ${st.activeSlot} +7.5 cm clear of feed.`);
 }
 
-function enterRetractStock() {
-  const fk = forwardKinematics(state.q);
-  const xDir = new THREE.Vector3(0, -1, 0);
+function enterRetractStock(st) {
+  const fk = forwardKinematics(st.q, st.side);
+  const dirToStockY = st.side === 0 ? -1 : 1;
+  const xDir = new THREE.Vector3(0, dirToStockY, 0);
   const zDir = new THREE.Vector3(0, 0, 1);
-  const pts = makeCartesianLine(state.q, fk.pos, fk.pos.clone().add(new THREE.Vector3(0, 0.25, 0)), xDir, zDir, 16, fk.pos.x);
-  scheduleSeg(pts, 0.75, 'RETRACT_FROM_STOCK', 'Retracting carried door clear of stock rack uprights.');
+  const retractY = -dirToStockY * 0.25;
+  const pts = makeCartesianLine(st.q, fk.pos, fk.pos.clone().add(new THREE.Vector3(0, retractY, 0)), xDir, zDir, 16, fk.pos.x, st.side);
+  scheduleSeg(st, pts, 0.75, 'RETRACT_FROM_STOCK', `${st.shortLabel}: Retracting carried door clear of stock feed.`);
 }
 
-function enterSwingToCar() {
-  const fk = forwardKinematics(state.q);
-  const carT = getCarTarget();
-  const preFit = carT.clone().add(new THREE.Vector3(0, -0.030 - 0.16, 0.025));
-  const pts = [state.q.slice()];
-  let qc = state.q.slice();
+function enterSwingToCar(st) {
+  const fk = forwardKinematics(st.q, st.side);
+  const carT = getCarTarget(st.side);
+  const inwardY = st.side === 0 ? 1 : -1;
+  const preFit = carT.clone().add(new THREE.Vector3(0, -inwardY * (0.030 + 0.16), 0.025));
+  const pts = [st.q.slice()];
+  let qc = st.q.slice();
   const N = 34;
+  const robotY = ROBOT_Y[st.side];
   for (let i = 1; i <= N; i++) {
     const s = i / N;
-    const theta = -0.5 * Math.PI + s * Math.PI;
+    const theta = st.side === 0
+      ? -0.5 * Math.PI + s * Math.PI
+      : 0.5 * Math.PI - s * Math.PI;
     const rArc = 0.34;
     const railX = THREE.MathUtils.clamp((1 - s) * fk.pos.x + s * preFit.x, -0.52, 0.52);
     const px = (1 - s) * fk.pos.x + s * preFit.x + rArc * Math.cos(theta) * Math.sin(Math.PI * s);
     let py = (1 - s) * fk.pos.y + s * preFit.y;
     if (Math.abs(Math.sin(Math.PI * s)) > 0.2) {
-      py = rArc * Math.sin(theta) * Math.sin(Math.PI * s) + (1 - Math.sin(Math.PI * s)) * py;
+      py = (robotY + rArc * Math.sin(theta)) * Math.sin(Math.PI * s) + (1 - Math.sin(Math.PI * s)) * py;
     }
     const pz = (1 - s) * fk.pos.z + s * preFit.z + 0.05 * Math.sin(Math.PI * s);
     const xDir = new THREE.Vector3(Math.cos(theta), Math.sin(theta), 0);
     const zDir = new THREE.Vector3(0, 0, 1);
     const qSeed = qc.slice();
     qSeed[1] = theta;
-    qc = solveIK(new THREE.Vector3(px, py, pz), xDir, zDir, qSeed, railX);
+    qc = solveIK(new THREE.Vector3(px, py, pz), xDir, zDir, qSeed, railX, st.side);
     pts.push(qc.slice());
   }
-  scheduleSeg(pts, 1.75, 'SWING_TO_CAR', 'Rotating 180 deg across cell corridor toward car body opening.');
+  scheduleSeg(st, pts, 1.75, 'SWING_TO_CAR', `${st.shortLabel}: Rotating 180 deg toward BIW door aperture.`);
 }
 
-function enterPreFitAlign() {
-  const fk = forwardKinematics(state.q);
-  const carT = getCarTarget();
-  const target = carT.clone().add(new THREE.Vector3(0, -0.030 - 0.14, 0.022));
-  const pts = makeCartesianLine(state.q, fk.pos, target, new THREE.Vector3(0, 1, 0), new THREE.Vector3(0, 0, 1), 16, carT.x);
-  scheduleSeg(pts, 0.65, 'PRE_FIT_ALIGN', 'Aligning door parallel to car body A/B pillars (+2.2 cm above sill).');
+function enterPreFitAlign(st) {
+  const fk = forwardKinematics(st.q, st.side);
+  const carT = getCarTarget(st.side);
+  const inwardY = st.side === 0 ? 1 : -1;
+  const target = carT.clone().add(new THREE.Vector3(0, -inwardY * (0.030 + 0.14), 0.022));
+  const pts = makeCartesianLine(st.q, fk.pos, target, new THREE.Vector3(0, inwardY, 0), new THREE.Vector3(0, 0, 1), 16, carT.x, st.side);
+  scheduleSeg(st, pts, 0.65, 'PRE_FIT_ALIGN', `${st.shortLabel}: Aligning door parallel to BIW A/B pillars.`);
 }
 
-function enterInsertDoor() {
-  const fk = forwardKinematics(state.q);
-  const carT = getCarTarget();
-  const target = carT.clone().add(new THREE.Vector3(0, -0.030, 0.020));
-  const pts = makeCartesianLine(state.q, fk.pos, target, new THREE.Vector3(0, 1, 0), new THREE.Vector3(0, 0, 1), 20, carT.x);
-  scheduleSeg(pts, 0.85, 'INSERT_DOOR', 'Inserting door horizontally into car aperture above hinge cradles.');
+function enterInsertDoor(st) {
+  const fk = forwardKinematics(st.q, st.side);
+  const carT = getCarTarget(st.side);
+  const inwardY = st.side === 0 ? 1 : -1;
+  const target = carT.clone().add(new THREE.Vector3(0, -inwardY * 0.030, 0.020));
+  const pts = makeCartesianLine(st.q, fk.pos, target, new THREE.Vector3(0, inwardY, 0), new THREE.Vector3(0, 0, 1), 20, carT.x, st.side);
+  scheduleSeg(st, pts, 0.85, 'INSERT_DOOR', `${st.shortLabel}: Inserting door into BIW aperture above hinge cradles.`);
 }
 
-function enterSeatAndLatch() {
-  const fk = forwardKinematics(state.q);
-  const carT = getCarTarget();
-  const target = carT.clone().add(new THREE.Vector3(0, -0.030, 0.0));
-  const pts = makeCartesianLine(state.q, fk.pos, target, new THREE.Vector3(0, 1, 0), new THREE.Vector3(0, 0, 1), 16, carT.x);
-  scheduleSeg(pts, 0.70, 'SEAT_AND_LATCH', 'Lowering door -2.0 cm to seat A-pillar hinge pins & B-pillar latch.');
+function enterSeatAndLatch(st) {
+  const fk = forwardKinematics(st.q, st.side);
+  const carT = getCarTarget(st.side);
+  const inwardY = st.side === 0 ? 1 : -1;
+  const target = carT.clone().add(new THREE.Vector3(0, -inwardY * 0.030, 0.0));
+  const pts = makeCartesianLine(st.q, fk.pos, target, new THREE.Vector3(0, inwardY, 0), new THREE.Vector3(0, 0, 1), 16, carT.x, st.side);
+  scheduleSeg(st, pts, 0.70, 'SEAT_AND_LATCH', `${st.shortLabel}: Lowering door -2.0 cm onto hinges & B-pillar latch.`);
 }
 
-function enterReleaseAndRetract() {
-  state.hingeEngaged = true;
-  state.latchEngaged = true;
-  state.fittedSlot = state.activeSlot;
-  state.vacuumOn = false;
-  state.clampClosed = false;
-  const carried = doorById(state.eoatDoorId);
+function enterReleaseAndRetract(st) {
+  st.hingeEngaged = true;
+  st.latchEngaged = true;
+  st.fittedSlot = st.activeSlot;
+  st.vacuumOn = false;
+  st.clampClosed = false;
+  const carried = doorById(st.eoatDoorId);
   if (carried) {
     detachDoorMeshToWorld(carried);
     carried.status = 'fitted';
-    state.fittedDoorId = carried.id;
-    // Seat onto car hinges immediately after detaching from EOAT.
-    const carT = getCarTarget();
+    st.fittedDoorId = carried.id;
+    const stCar = carByStatus('station');
+    if (stCar) stCar.fittedDoorIds[st.side] = carried.id;
+    const carT = getCarTarget(st.side);
     carried.pos.set(carT.x, carT.y, carT.z);
-    carried.quat.setFromAxisAngle(new THREE.Vector3(0, 0, 1), 0);
-    state.doorPos[state.activeSlot].copy(carried.pos);
-    state.doorQuat[state.activeSlot].copy(carried.quat);
+    carried.quat.setFromAxisAngle(new THREE.Vector3(0, 0, 1), st.side === 0 ? 0 : Math.PI);
+    st.doorPos[st.activeSlot].copy(carried.pos);
+    st.doorQuat[st.activeSlot].copy(carried.quat);
   }
-  state.eoatDoorId = null;
-  const fk = forwardKinematics(state.q);
-  const target = fk.pos.clone().add(new THREE.Vector3(0, -0.22, 0));
-  const pts = makeCartesianLine(state.q, fk.pos, target, new THREE.Vector3(0, 1, 0), new THREE.Vector3(0, 0, 1), 16, fk.pos.x);
-  scheduleSeg(pts, 0.75, 'RELEASE_AND_RETRACT', 'Vacuum OFF, clamps open — retracting EOAT clear of fitted door.');
+  st.eoatDoorId = null;
+  const fk = forwardKinematics(st.q, st.side);
+  const inwardY = st.side === 0 ? 1 : -1;
+  const target = fk.pos.clone().add(new THREE.Vector3(0, -inwardY * 0.22, 0));
+  const pts = makeCartesianLine(st.q, fk.pos, target, new THREE.Vector3(0, inwardY, 0), new THREE.Vector3(0, 0, 1), 16, fk.pos.x, st.side);
+  scheduleSeg(st, pts, 0.75, 'RELEASE_AND_RETRACT', `${st.shortLabel}: Vacuum OFF, retracting EOAT clear of fitted door.`);
 }
 
-function enterReturnHome() {
+function enterReturnHome(st) {
   const qMid = HOME_Q.slice();
-  qMid[0] = state.q[0];
-  scheduleSeg([state.q.slice(), qMid, HOME_Q.slice()], 1.15, 'RETURN_HOME', 'Returning robot to home position for post-release verification.');
+  qMid[0] = st.q[0];
+  scheduleSeg(st, [st.q.slice(), qMid, HOME_Q.slice()], 1.15, 'RETURN_HOME', `${st.shortLabel}: Returning arm to home posture.`);
 }
 
 function sampleTrajectory(pts, u) {
@@ -1451,43 +1837,56 @@ function sampleTrajectory(pts, u) {
 }
 
 function updateDoorAttachment() {
-  const eoat = doorById(state.eoatDoorId);
-  if (state.vacuumOn && eoat) {
-    // Prefer hierarchy parenting (set in enterGrasp). Refresh MuJoCo-frame telemetry from FK.
-    if (eoat.mesh.parent !== eoatGrp) {
-      const fk = forwardKinematics(state.q);
-      const RzNeg90 = new THREE.Matrix4().makeRotationZ(-Math.PI / 2);
-      const Rdoor = new THREE.Matrix4().multiplyMatrices(fk.R_ee, RzNeg90);
-      eoat.quat.setFromRotationMatrix(Rdoor);
-      const offset = fk.xAxis.clone().multiplyScalar(0.030);
-      eoat.pos.copy(fk.pos).add(offset);
-      attachDoorMeshToEoat(eoat);
-    } else {
-      // Keep logical pose in sync for fit-error telemetry (FK suction frame).
-      const fk = forwardKinematics(state.q);
-      const RzNeg90 = new THREE.Matrix4().makeRotationZ(-Math.PI / 2);
-      const Rdoor = new THREE.Matrix4().multiplyMatrices(fk.R_ee, RzNeg90);
-      eoat.quat.setFromRotationMatrix(Rdoor);
-      const offset = fk.xAxis.clone().multiplyScalar(0.030);
-      eoat.pos.copy(fk.pos).add(offset);
+  for (const st of stations) {
+    const eoat = doorById(st.eoatDoorId);
+    if (st.vacuumOn && eoat) {
+      if (eoat.mesh.parent !== st.hw.eoatGrp) {
+        const fk = forwardKinematics(st.q, st.side);
+        const RzNeg90 = new THREE.Matrix4().makeRotationZ(-Math.PI / 2);
+        const Rdoor = new THREE.Matrix4().multiplyMatrices(fk.R_ee, RzNeg90);
+        eoat.quat.setFromRotationMatrix(Rdoor);
+        const offset = fk.xAxis.clone().multiplyScalar(0.030);
+        eoat.pos.copy(fk.pos).add(offset);
+        attachDoorMeshToEoat(st, eoat);
+      } else {
+        const fk = forwardKinematics(st.q, st.side);
+        const RzNeg90 = new THREE.Matrix4().makeRotationZ(-Math.PI / 2);
+        const Rdoor = new THREE.Matrix4().multiplyMatrices(fk.R_ee, RzNeg90);
+        eoat.quat.setFromRotationMatrix(Rdoor);
+        const offset = fk.xAxis.clone().multiplyScalar(0.030);
+        eoat.pos.copy(fk.pos).add(offset);
+      }
+      st.doorPos[eoat.lane].copy(eoat.pos);
+      st.doorQuat[eoat.lane].copy(eoat.quat);
     }
-    state.doorPos[eoat.lane].copy(eoat.pos);
-    state.doorQuat[eoat.lane].copy(eoat.quat);
-    return;
   }
 
-  const fitted = doorById(state.fittedDoorId);
-  if (fitted && state.fittedSlot === fitted.lane) {
-    if (fitted.mesh.parent !== worldRoot) worldRoot.attach(fitted.mesh);
-    const carT = getCarTarget();
-    const targetAngle = state.unlatched ? -0.82 : 0.0;
-    state.swingAngle += (targetAngle - state.swingAngle) * 0.10;
-    const pivot = new THREE.Vector3(carT.x + 0.252, carT.y, carT.z);
-    const rel = new THREE.Vector3(-0.252, 0, 0).applyAxisAngle(new THREE.Vector3(0, 0, 1), state.swingAngle);
-    fitted.pos.copy(pivot).add(rel);
-    fitted.quat.setFromAxisAngle(new THREE.Vector3(0, 0, 1), state.swingAngle);
-    state.doorPos[fitted.lane].copy(fitted.pos);
-    state.doorQuat[fitted.lane].copy(fitted.quat);
+  const targetAngle = state.unlatched ? 0.82 : 0.0;
+  state.swingAngle += (targetAngle - state.swingAngle) * 0.10;
+
+  for (const car of carPool) {
+    if (car.status !== 'station' && car.status !== 'departing') continue;
+    const isStation = car.status === 'station';
+    const carX = isStation ? car.x + state.carXOffset : car.x;
+    const baseY = isStation ? CAR_BASE_Y + state.carYOffset : CAR_BASE_Y + car.yOffset;
+    for (let side = 0; side < 2; side++) {
+      const doorId = car.fittedDoorIds[side];
+      if (doorId == null) continue;
+      const fitted = doorById(doorId);
+      if (!fitted) continue;
+      if (fitted.mesh.parent !== worldRoot) worldRoot.attach(fitted.mesh);
+      const carY = baseY + CAR_DOOR_REL_Y[side];
+      // Outward swing around front A-pillar hinge (+0.252): +angle on -Y side, -angle on +Y side.
+      const swing = isStation ? (side === 0 ? state.swingAngle : -state.swingAngle) : 0.0;
+      const pivot = new THREE.Vector3(carX + 0.252, carY, CAR_DOOR_Z);
+      const rel = new THREE.Vector3(-0.252, 0, 0).applyAxisAngle(new THREE.Vector3(0, 0, 1), swing);
+      fitted.pos.copy(pivot).add(rel);
+      fitted.quat.setFromAxisAngle(new THREE.Vector3(0, 0, 1), (side === 0 ? 0 : Math.PI) + swing);
+      if (isStation) {
+        stations[side].doorPos[fitted.lane].copy(fitted.pos);
+        stations[side].doorQuat[fitted.lane].copy(fitted.quat);
+      }
+    }
   }
 }
 
@@ -1615,6 +2014,8 @@ const ui = {
   beltSpeedVal: document.getElementById('belt-speed-val'),
   beltSpeedWrap: document.getElementById('belt-speed-wrap'),
   conveyorStatus: document.getElementById('conveyor-status'),
+  stationSignalPill: document.getElementById('station-signal-pill'),
+  stationSignalText: document.getElementById('station-signal-text'),
   carX: document.getElementById('car-x'),
   carXVal: document.getElementById('car-x-val'),
   carY: document.getElementById('car-y'),
@@ -1698,20 +2099,8 @@ function announceAction(message, { warn = false, persist = false } = {}) {
   }
 }
 
-function isIdleLike() {
-  return state.phase === 'IDLE' || state.phase === 'DONE';
-}
-
-function isCycleBusy() {
-  return !isIdleLike();
-}
-
 function isWaitingConveyor() {
-  return state.phase === 'WAIT_CONVEYOR';
-}
-
-function isCarryingDoor() {
-  return state.vacuumOn && state.eoatDoorId != null;
+  return stations.some((st) => st.phase === 'WAIT_CONVEYOR');
 }
 
 function cycleStepIndex(phase) {
@@ -1745,99 +2134,118 @@ ui.confirmYes.addEventListener('click', () => {
 });
 
 function bayStatus(slot) {
-  const eoat = doorById(state.eoatDoorId);
-  if (eoat && eoat.lane === slot) {
-    return { text: `On EOAT (#${eoat.id})`, cls: 'bay-carried' };
+  const st0 = stations[0];
+  const st1 = stations[1];
+  const e0 = doorById(st0.eoatDoorId);
+  const e1 = doorById(st1.eoatDoorId);
+  if ((e0 && e0.lane === slot) || (e1 && e1.lane === slot)) {
+    const ids = [e0 && e0.lane === slot ? `R#${e0.id}` : null, e1 && e1.lane === slot ? `L#${e1.id}` : null].filter(Boolean);
+    return { text: `On EOAT (${ids.join('·')})`, cls: 'bay-carried' };
   }
-  if (state.fittedSlot === slot && doorById(state.fittedDoorId)) {
-    const id = state.fittedDoorId;
+  if ((st0.fittedSlot === slot && doorById(st0.fittedDoorId)) || (st1.fittedSlot === slot && doorById(st1.fittedDoorId))) {
+    const ids = [
+      st0.fittedSlot === slot && st0.fittedDoorId != null ? `R#${st0.fittedDoorId}` : null,
+      st1.fittedSlot === slot && st1.fittedDoorId != null ? `L#${st1.fittedDoorId}` : null,
+    ].filter(Boolean);
     return {
-      text: state.unlatched ? `Fitted · unlatched (#${id})` : `Fitted · latched (#${id})`,
+      text: state.unlatched ? `Unlatched (${ids.join('·')})` : `Fitted (${ids.join('·')})`,
       cls: state.unlatched ? 'bay-unlatched' : 'bay-fitted',
     };
   }
   if (state.feedMode === 'conveyor') {
-    const belt = doorById(state.beltDoorId[slot]);
-    if (belt?.ready) return { text: `At window (#${belt.id})`, cls: 'bay-fitted' };
-    if (belt) return { text: `On belt (#${belt.id})`, cls: 'bay-carried' };
-    const clearingDoor = doorPool.find((d) => d.lane === slot && d.status === 'belt' && d.clearing);
+    const belt0 = doorById(st0.beltDoorId[slot]);
+    const belt1 = doorById(st1.beltDoorId[slot]);
+    if (belt0?.ready && belt1?.ready) return { text: `At window (#${belt0.id}·#${belt1.id})`, cls: 'bay-fitted' };
+    if (belt0?.ready || belt1?.ready) {
+      const b = belt0?.ready ? belt0 : belt1;
+      return { text: `At window (#${b.id})`, cls: 'bay-fitted' };
+    }
+    if (belt0 || belt1) {
+      const b = belt0 || belt1;
+      return { text: `On belt (#${b.id})`, cls: 'bay-carried' };
+    }
+    const clearingDoor = allDoorPools().find((d) => d.lane === slot && d.status === 'belt' && d.clearing);
     if (clearingDoor) return { text: `Clearing (#${clearingDoor.id})`, cls: 'bay-carried' };
-    if (slot === 0 && effectiveConveyorSlot() === 1) return { text: 'Standby (Bay 1 feed)', cls: 'bay-stock' };
+    if (slot === 0 && effectiveConveyorSlot(st0) === 1) return { text: 'Standby (Bay 1 feed)', cls: 'bay-stock' };
     return { text: 'Queued…', cls: 'bay-stock' };
   }
   return { text: 'In rack', cls: 'bay-stock' };
 }
 
 function conveyorStatusText() {
-  if (state.feedMode !== 'conveyor') return 'Rack feed';
+  if (state.feedMode !== 'conveyor') return 'Rack feed (R+L stations)';
   const biw = `BIW-${String(state.biwSerial).padStart(2, '0')}`;
-  if (state.phase === 'DEPART_CAR') return `Belt running · ${biw} departing (+X)`;
-  if (state.phase === 'CLEAR_STATION') return `Belt running · station clear · door spawn upstream`;
-  if (state.phase === 'ARRIVE_BIW') return `Belt running · ${biw} arriving (−X)`;
+  const phase = cellPhase();
+  if (phase === 'DEPART_CAR') return `Car + Door belts running · ${biw} (R+L) departing (+X)`;
+  if (phase === 'CLEAR_STATION') return `Car + Door belts running · staging next BIW & doors`;
+  if (phase === 'ARRIVE_BIW') return `Car + Door belts running · ${biw} docking`;
   const slot = state.stockSlot;
   const v = beltVelocity();
-  const eoat = doorById(state.eoatDoorId);
-  const belt = doorById(state.beltDoorId[slot]);
+  const st = primaryStation();
+  const eoat = doorById(st.eoatDoorId);
+  const belt = doorById(st.beltDoorId[slot]);
   if (eoat && eoat.lane === slot && belt) {
     const dist = Math.max(0, STOCK_BAY_X[slot] - belt.pos.x);
     const eta = v > 1e-6 ? dist / v : 0;
-    return `${biw} · EOAT #${eoat.id} · next #${belt.id} on belt · ${v.toFixed(2)} m/s · ${eta.toFixed(1)} s`;
+    return `${biw} · R+L belts · EOAT #${eoat.id} · next #${belt.id} (${eta.toFixed(1)} s)`;
   }
-  if (eoat && eoat.lane === slot) return `${biw} · Bay ${slot} #${eoat.id} on EOAT · spawning next…`;
+  if (eoat && eoat.lane === slot) return `${biw} · R+L belts · #${eoat.id} on EOAT`;
   if (belt?.heldAtWindow || belt?.ready) {
-    return `${biw} · Bay ${slot} #${belt.id} held at window · door v_rel=0`;
+    return `${biw} · R+L belts · Bay ${slot} held at windows`;
   }
   if (belt) {
     const dist = Math.max(0, STOCK_BAY_X[slot] - belt.pos.x);
     const eta = v > 1e-6 ? dist / v : 0;
-    return `${biw} · Bay ${slot} #${belt.id} riding · ${v.toFixed(2)} m/s · ${eta.toFixed(1)} s`;
+    return `${biw} · R+L belts · Bay ${slot} riding · ${v.toFixed(2)} m/s · ${eta.toFixed(1)} s`;
   }
-  return `${biw} · Conveyor ready · ${state.beltSpeed.toFixed(2)} m/s`;
+  return `${biw} · Dual conveyors ready · ${state.beltSpeed.toFixed(2)} m/s`;
 }
 
 function updateOperatorGuide() {
-  const guide = PHASE_GUIDE[state.phase] || { now: state.phase, next: '—' };
+  const phase = cellPhase();
+  const st = primaryStation();
+  const guide = PHASE_GUIDE[phase] || { now: phase, next: '—' };
   ui.opsNow.textContent = guide.now;
   let nextText = guide.next;
-  if (state.phase === 'DONE' && state.autoLoop) {
-    nextText = `Auto-Demo will DEPART BIW-${String(state.biwSerial).padStart(2, '0')} then bring the next empty body`;
-  } else if (state.phase === 'IDLE' && state.autoLoop) {
-    nextText = `Auto-Demo arming Bay ${state.stockSlot} on BIW-${String(state.biwSerial).padStart(2, '0')}…`;
-  } else if (state.phase === 'DEPART_CAR') {
-    nextText = 'Clear station · spawn next door upstream';
-  } else if (state.phase === 'CLEAR_STATION') {
-    nextText = `Empty BIW-${String(state.biwSerial + 1).padStart(2, '0')} arrives from −X`;
-  } else if (state.phase === 'ARRIVE_BIW') {
-    nextText = `Wait for Bay ${state.pendingPickSlot ?? state.stockSlot} door at pick window`;
+  if (allStationsDone() && state.autoLoop) {
+    nextText = `Auto-Demo will DEPART BIW-${String(state.biwSerial).padStart(2, '0')} (R+L) then advance queued body`;
+  } else if (phase === 'IDLE' && state.autoLoop) {
+    nextText = `Auto-Demo arming Bay ${state.stockSlot} (R+L) on BIW-${String(state.biwSerial).padStart(2, '0')}…`;
+  } else if (phase === 'DEPART_CAR') {
+    nextText = 'Fitted BIW departs +X; queued BIW rolls into station';
+  } else if (phase === 'CLEAR_STATION') {
+    nextText = `Empty BIW-${String(state.biwSerial + 1).padStart(2, '0')} advances to station`;
+  } else if (phase === 'ARRIVE_BIW') {
+    nextText = `Wait for Bay ${state.pendingPickSlot ?? state.stockSlot} doors (R+L) at pick windows`;
   }
   ui.opsNext.textContent = nextText;
 
   const blocks = [];
-  if (state.phase === 'WAIT_CONVEYOR') {
-    const belt = doorById(state.beltDoorId[state.activeSlot]);
+  if (isWaitingConveyor()) {
+    const belt = doorById(st.beltDoorId[st.activeSlot]);
     if (belt?.ready) {
       blocks.push(`Door #${belt.id} held at pick window — starting approach shortly`);
     } else {
-      const dist = Math.max(0, STOCK_BAY_X[state.activeSlot] - state.doorPos[state.activeSlot].x);
+      const dist = Math.max(0, STOCK_BAY_X[st.activeSlot] - st.doorPos[st.activeSlot].x);
       const eta = beltVelocity() > 1e-6 ? dist / beltVelocity() : 0;
-      blocks.push(`Door not yet at pick window — Bay ${state.activeSlot} on belt (~${eta.toFixed(1)} s, v=${beltVelocity().toFixed(2)} m/s)`);
+      blocks.push(`Doors approaching pick windows — Bay ${state.stockSlot} (~${eta.toFixed(1)} s, v=${beltVelocity().toFixed(2)} m/s)`);
     }
   }
-  if (isLineFeedPhase(state.phase)) {
-    blocks.push('Line feed in progress — fitted BIW leaves, empty BIW arrives (not a cell reset)');
+  if (state.linePhase) {
+    blocks.push('BIW conveyor advancing — fitted BIW leaves, queued BIW enters station');
   }
-  if (isCycleBusy() && state.phase !== 'HOMING' && state.phase !== 'WAIT_CONVEYOR' && !isLineFeedPhase(state.phase)) {
+  if (isCycleBusy() && phase !== 'HOMING' && !isWaitingConveyor() && !state.linePhase) {
     blocks.push('Pick & Fit restart requires confirm — cycle already running');
   }
-  if (state.fittedSlot === null) {
-    blocks.push('Latch locked until a door is fitted on the car');
-  } else if (!(isIdleLike() || state.phase === 'HOMING')) {
+  if (!anyStationFitted()) {
+    blocks.push('Latch locked until doors are fitted on the car');
+  } else if (!(isIdleLike() || phase === 'HOMING')) {
     blocks.push('Latch locked while a pick-and-fit cycle is active');
   }
-  if (isCycleBusy() && state.phase !== 'HOMING') {
+  if (isCycleBusy() && phase !== 'HOMING') {
     blocks.push('Stock / feed controls locked while the FSM owns the cycle');
   }
-  if (state.phase === 'HOMING') {
+  if (phase === 'HOMING') {
     blocks.push('Home already in progress');
   }
   if (isCarryingDoor()) {
@@ -1851,36 +2259,55 @@ function updateOperatorGuide() {
   } else {
     ui.opsBlockRow.hidden = true;
     ui.opsBlocked.textContent = '';
-    ui.controlBlockHint.textContent = state.fittedSlot !== null
-      ? `Door ${state.fittedSlot} on car — Unlatch swings it on A-pillar hinges.`
+    ui.controlBlockHint.textContent = anyStationFitted()
+      ? 'Doors fitted on both sides — Unlatch swings R+L doors on A-pillar hinges.'
       : state.feedMode === 'conveyor'
-        ? 'Conveyor feed: doors approach pick windows; Pick & Fit waits until a door is ready.'
-        : 'Select a stock bay, then Pick & Fit. Abort recovers the cell if anything goes wrong.';
+        ? 'Conveyor feed: doors ride both belts; Pick & Fit waits until ready.'
+        : 'Select a stock bay, then Pick & Fit to fit both sides simultaneously.';
   }
 
   if (ui.conveyorStatus) {
     ui.conveyorStatus.textContent = conveyorStatusText();
   }
+  if (ui.stationSignalPill && ui.stationSignalText) {
+    const sig = state.stationSignal;
+    const waitCar = carByStatus('waiting');
+    const arrCar = carByStatus('arriving');
+    const waitLabel = waitCar ? `BIW-${String(waitCar.serial).padStart(2, '0')}` : 'Next BIW';
+    const advLabel = arrCar ? `BIW-${String(arrCar.serial).padStart(2, '0')}` : waitLabel;
+    ui.stationSignalPill.textContent = sig.toUpperCase();
+    ui.stationSignalPill.className = `signal-pill signal-${sig}`;
+    if (sig === 'green') {
+      ui.stationSignalText.textContent = arrCar
+        ? `R+L doors fitted — ${advLabel} advancing into station`
+        : `R+L doors fitted — ${waitLabel} cleared to advance`;
+    } else if (sig === 'amber') {
+      ui.stationSignalText.textContent = state.linePhase === 'ARRIVE_BIW'
+        ? `BIW-${String(state.biwSerial).padStart(2, '0')} docking — ${waitLabel} queuing`
+        : `Verifying R+L fit — ${waitLabel} holding at gate`;
+    } else {
+      ui.stationSignalText.textContent = `${waitLabel} waiting at gate until R+L doors fitted`;
+    }
+  }
 
-  // Hide conveyor-only line steps when rack mode is active.
   stepperItems.forEach((li) => {
     if (li.dataset.phase === 'WAIT_CONVEYOR' || isLineFeedPhase(li.dataset.phase)) {
       li.hidden = state.feedMode !== 'conveyor';
     }
   });
 
-  const stepIdx = cycleStepIndex(state.phase);
+  const stepIdx = cycleStepIndex(phase);
   const total = CYCLE_STEPS.length;
   let displayStep = 0;
   let pct = 0;
-  if (state.phase === 'IDLE' || state.phase === 'HOMING') {
+  if (phase === 'IDLE' || phase === 'HOMING') {
     displayStep = 0;
     pct = 0;
   } else if (stepIdx >= 0) {
     displayStep = stepIdx + 1;
     pct = Math.round(((stepIdx + 1) / total) * 100);
   }
-  ui.progressLabel.textContent = state.phase === 'HOMING'
+  ui.progressLabel.textContent = phase === 'HOMING'
     ? 'Homing…'
     : `Step ${displayStep} / ${total}`;
   ui.progressPct.textContent = `${pct}%`;
@@ -1889,7 +2316,7 @@ function updateOperatorGuide() {
 
   stepperItems.forEach((li, i) => {
     li.classList.remove('is-done', 'is-active', 'is-todo');
-    if (state.phase === 'IDLE' || state.phase === 'HOMING') {
+    if (phase === 'IDLE' || phase === 'HOMING') {
       li.classList.add('is-todo');
     } else if (stepIdx < 0) {
       li.classList.add('is-todo');
@@ -1902,12 +2329,17 @@ function updateOperatorGuide() {
     }
   });
 
-  ui.eoatVac.textContent = state.vacuumOn ? 'ON' : 'OFF';
-  ui.eoatVac.className = `eoat-pill ${state.vacuumOn ? 'eoat-on' : 'eoat-off'}`;
-  ui.eoatClamp.textContent = state.clampClosed ? 'CLOSED' : 'OPEN';
-  ui.eoatClamp.className = `eoat-pill ${state.clampClosed ? 'eoat-on' : 'eoat-off'}`;
-  if (state.vacuumOn && state.eoatDoorId != null) {
-    ui.eoatPayload.textContent = `Door ${state.activeSlot} #${state.eoatDoorId} (${DOOR_MASS_KG} kg)`;
+  const anyVac = stations.some((s) => s.vacuumOn);
+  const anyClamp = stations.some((s) => s.clampClosed);
+  ui.eoatVac.textContent = anyVac ? 'ON (R+L)' : 'OFF';
+  ui.eoatVac.className = `eoat-pill ${anyVac ? 'eoat-on' : 'eoat-off'}`;
+  ui.eoatClamp.textContent = anyClamp ? 'CLOSED' : 'OPEN';
+  ui.eoatClamp.className = `eoat-pill ${anyClamp ? 'eoat-on' : 'eoat-off'}`;
+  if (anyVac) {
+    const carried = stations
+      .filter((s) => s.vacuumOn && s.eoatDoorId != null)
+      .map((s) => `${s.shortLabel}#${s.eoatDoorId}`);
+    ui.eoatPayload.textContent = `${carried.join(' + ')} (${(carried.length * DOOR_MASS_KG).toFixed(1)} kg)`;
     ui.eoatPayload.className = 'eoat-pill eoat-on';
   } else {
     ui.eoatPayload.textContent = 'Empty';
@@ -1921,63 +2353,68 @@ function updateOperatorGuide() {
   ui.bay0Card.className = `bay-card ${b0.cls}`;
   ui.bay1Card.className = `bay-card ${b1.cls}`;
   const biwLabel = `BIW-${String(state.biwSerial).padStart(2, '0')}`;
-  if (state.fittedSlot === null) {
-    ui.carFitState.textContent = isLineFeedPhase(state.phase)
-      ? `${biwLabel} · transferring`
-      : `${biwLabel} · empty`;
+  const waitCar = carByStatus('waiting');
+  const waitTag = waitCar ? ` · Q: BIW-${String(waitCar.serial).padStart(2, '0')}` : '';
+  const rFitted = stations[0].fittedSlot !== null;
+  const lFitted = stations[1].fittedSlot !== null;
+  if (!rFitted && !lFitted) {
+    ui.carFitState.textContent = state.linePhase
+      ? `${biwLabel} · advancing${waitTag}`
+      : `${biwLabel} · empty${waitTag}`;
     ui.carFitCard.className = 'bay-card bay-card-car bay-stock';
-  } else {
+  } else if (rFitted && lFitted) {
     ui.carFitState.textContent = state.unlatched
-      ? `${biwLabel} · Bay ${state.fittedSlot} swinging`
-      : `${biwLabel} · Bay ${state.fittedSlot} latched`;
+      ? `${biwLabel} · R+L swinging${waitTag}`
+      : `${biwLabel} · R+L latched${waitTag}`;
     ui.carFitCard.className = `bay-card bay-card-car ${state.unlatched ? 'bay-unlatched' : 'bay-fitted'}`;
+  } else {
+    ui.carFitState.textContent = `${biwLabel} · ${rFitted ? 'R' : 'L'} fitted${waitTag}`;
+    ui.carFitCard.className = 'bay-card bay-card-car bay-carried';
   }
 }
 
 function syncControlInteractivity() {
+  const phase = cellPhase();
   const busy = isCycleBusy();
   const carrying = isCarryingDoor();
-  const canLatch = state.fittedSlot !== null && (isIdleLike() || state.phase === 'HOMING');
-  const canAbort = busy || carrying || state.fittedSlot !== null;
+  const canLatch = anyStationFitted() && (isIdleLike() || phase === 'HOMING');
+  const canAbort = busy || carrying || anyStationFitted();
 
-  ui.btnPickFit.classList.toggle('is-busy', busy && state.phase !== 'HOMING');
-  ui.btnPickFit.setAttribute('aria-busy', busy && state.phase !== 'HOMING' ? 'true' : 'false');
-  ui.btnPickFit.textContent = busy && state.phase !== 'HOMING' ? 'Restart…' : 'Pick & Fit';
+  ui.btnPickFit.classList.toggle('is-busy', busy && phase !== 'HOMING');
+  ui.btnPickFit.setAttribute('aria-busy', busy && phase !== 'HOMING' ? 'true' : 'false');
+  ui.btnPickFit.textContent = busy && phase !== 'HOMING' ? 'Restart…' : 'Pick & Fit';
 
-  ui.btnHome.classList.toggle('is-busy', state.phase === 'HOMING');
-  ui.btnHome.disabled = state.phase === 'HOMING' || isLineFeedPhase(state.phase);
+  ui.btnHome.classList.toggle('is-busy', phase === 'HOMING');
+  ui.btnHome.disabled = phase === 'HOMING' || Boolean(state.linePhase);
   ui.btnHome.title = carrying
-    ? 'Home while carrying will release the door mid-air — use Abort instead (H)'
-    : isLineFeedPhase(state.phase)
-      ? 'Robot already at home during BIW line transfer'
-      : state.phase === 'HOMING'
+    ? 'Home while carrying will release doors mid-air — use Abort instead (H)'
+    : state.linePhase
+      ? 'Robots already at home during BIW line transfer'
+      : phase === 'HOMING'
         ? 'Already homing'
-        : 'Return arm to home posture (H)';
+        : 'Return arms to home posture (H)';
 
   ui.btnAbort.disabled = !canAbort;
   ui.btnAbort.title = canAbort
-    ? 'Abort: stop auto-demo, restore doors to stock, idle the arm (Esc)'
+    ? 'Abort: stop auto-demo, restore doors to stock, idle arms (Esc)'
     : 'Nothing to abort — cell already idle with empty car fit';
 
   ui.btnLatch.disabled = !canLatch;
   ui.btnLatch.setAttribute('aria-pressed', state.unlatched ? 'true' : 'false');
   ui.btnLatch.textContent = !canLatch ? 'Latch' : (state.unlatched ? 'Latch' : 'Unlatch');
   ui.btnLatch.title = canLatch
-    ? (state.unlatched
-      ? `Latch door ${state.fittedSlot} shut (L)`
-      : `Unlatch fitted door ${state.fittedSlot} to swing on hinges (L)`)
-    : state.fittedSlot === null
-      ? 'Blocked: no fitted door on the car yet'
+    ? (state.unlatched ? 'Latch R+L doors shut (L)' : 'Unlatch fitted R+L doors to swing on hinges (L)')
+    : !anyStationFitted()
+      ? 'Blocked: no fitted doors on the car yet'
       : 'Blocked: wait until the cycle reaches Done/Idle';
 
-  ui.stockSlot.disabled = busy && state.phase !== 'HOMING';
-  // Door feed stays enabled: mid-cycle changes confirm + reset so Conveyor is always reachable.
+  ui.stockSlot.disabled = busy && phase !== 'HOMING';
   if (ui.feedMode) ui.feedMode.disabled = false;
   for (const btn of [ui.feedBtnRack, ui.feedBtnConveyor, ui.feedBtnRackTop, ui.feedBtnConveyorTop]) {
     if (btn) btn.disabled = false;
   }
   if (ui.beltSpeed) {
-    const beltEnabled = state.feedMode === 'conveyor' && !(busy && state.phase !== 'HOMING' && state.phase !== 'WAIT_CONVEYOR');
+    const beltEnabled = state.feedMode === 'conveyor' && !(busy && phase !== 'HOMING' && !isWaitingConveyor());
     ui.beltSpeed.disabled = !beltEnabled;
   }
   syncFeedModeControls();
@@ -2012,11 +2449,12 @@ function requestFeedMode(mode) {
     announceAction(next === 'conveyor' ? 'Already on Conveyor door feed.' : 'Already on Rack door feed.');
     return;
   }
-  if (isCycleBusy() && state.phase !== 'HOMING') {
-    const resumeNote = state.autoLoop ? 'and continues Auto-Demo' : 'and idles the arm';
+  const phase = cellPhase();
+  if (isCycleBusy() && phase !== 'HOMING') {
+    const resumeNote = state.autoLoop ? 'and continues Auto-Demo' : 'and idles the arms';
     requestConfirm({
       title: `Switch Door feed to ${next === 'conveyor' ? 'Conveyor' : 'Rack'}?`,
-      detail: `A cycle is in phase ${state.phase}. Switching restarts the cell for ${next === 'conveyor' ? 'Conveyor' : 'Rack'} feed ${resumeNote}.`,
+      detail: `A cycle is in phase ${phase}. Switching restarts the cell for ${next === 'conveyor' ? 'Conveyor' : 'Rack'} feed ${resumeNote}.`,
       confirmLabel: `Switch to ${next === 'conveyor' ? 'Conveyor' : 'Rack'}`,
       onConfirm: () => {
         applyFeedMode(next);
@@ -2064,17 +2502,19 @@ function beginPickFit(slot) {
   state.autoLoop = false;
   ui.autoLoop.checked = false;
   hideConfirm();
-  // Restart mid-carry: return EOAT instance to the pool before starting clean.
-  if (state.eoatDoorId != null && state.fittedSlot === null) {
-    dropEoatDoorToPool();
+  for (const st of stations) {
+    if (st.eoatDoorId != null && st.fittedSlot === null) {
+      dropEoatDoorToPool(st);
+    }
   }
-  startCycle(slot);
-  if (state.phase === 'WAIT_CONVEYOR') {
-    announceAction(`Waiting for Bay ${slot} door at the conveyor pick window.`, { warn: true });
-  } else if (isLineFeedPhase(state.phase)) {
-    announceAction(`Line feed for Bay ${slot}: ${state.phase.replaceAll('_', ' ').toLowerCase()}.`);
+  startAllStations(slot);
+  const phase = cellPhase();
+  if (isWaitingConveyor()) {
+    announceAction(`Waiting for Bay ${slot} doors (R+L) at conveyor pick windows.`, { warn: true });
+  } else if (state.linePhase) {
+    announceAction(`Line feed for Bay ${slot}: ${phase.replaceAll('_', ' ').toLowerCase()}.`);
   } else {
-    announceAction(`Pick & Fit started for Bay ${slot}.`);
+    announceAction(`Dual-side Pick & Fit started for Bay ${slot}.`);
   }
   syncControlInteractivity();
 }
@@ -2088,46 +2528,49 @@ function runAbortReset(message) {
   syncControlInteractivity();
 }
 
-function dropEoatDoorToPool() {
-  const eoat = doorById(state.eoatDoorId);
+function dropEoatDoorToPool(st) {
+  const eoat = doorById(st.eoatDoorId);
   if (eoat) {
     detachDoorMeshToWorld(eoat);
     releaseDoorToPool(eoat);
   }
-  state.eoatDoorId = null;
-  state.vacuumOn = false;
-  state.clampClosed = false;
+  st.eoatDoorId = null;
+  st.vacuumOn = false;
+  st.clampClosed = false;
   if (state.feedMode === 'conveyor') {
     for (let lane = 0; lane < 2; lane++) {
-      if (!doorById(state.beltDoorId[lane]) || doorById(state.beltDoorId[lane]).status !== 'belt') {
-        spawnDoorOnConveyor(lane);
+      if (!doorById(st.beltDoorId[lane]) || doorById(st.beltDoorId[lane]).status !== 'belt') {
+        spawnDoorOnConveyor(st, lane);
       }
     }
   }
 }
 
 function runHome() {
-  if (state.phase === 'HOMING') {
+  const phase = cellPhase();
+  if (phase === 'HOMING') {
     announceAction('Already homing.', { warn: true });
     return;
   }
-  if (isLineFeedPhase(state.phase)) {
-    announceAction('Robot is already at home during BIW line transfer.', { warn: true });
+  if (state.linePhase) {
+    announceAction('Robots are already at home during BIW line transfer.', { warn: true });
     return;
   }
   if (isCarryingDoor()) {
     requestConfirm({
-      title: 'Home while carrying a door?',
-      detail: 'Vacuum would release mid-air and leave the door out of rack. Abort restores the cell cleanly instead.',
+      title: 'Home while carrying doors?',
+      detail: 'Vacuum would release mid-air and leave doors out of rack. Abort restores the cell cleanly instead.',
       confirmLabel: 'Home anyway',
       onConfirm: () => {
         state.autoLoop = false;
         ui.autoLoop.checked = false;
-        dropEoatDoorToPool();
-        enterReturnHome();
-        state.phase = 'HOMING';
-        state.detail = 'Returning robot arm to home posture.';
-        announceAction('Homing after releasing carried door.', { warn: true });
+        for (const st of stations) {
+          dropEoatDoorToPool(st);
+          enterReturnHome(st);
+          st.phase = 'HOMING';
+          st.detail = `${st.shortLabel}: Returning robot arm to home posture.`;
+        }
+        announceAction('Homing after releasing carried doors.', { warn: true });
         syncControlInteractivity();
       },
     });
@@ -2135,12 +2578,14 @@ function runHome() {
   }
   state.autoLoop = false;
   ui.autoLoop.checked = false;
-  state.vacuumOn = false;
-  state.clampClosed = false;
-  enterReturnHome();
-  state.phase = 'HOMING';
-  state.detail = 'Returning robot arm to home posture.';
-  announceAction('Homing robot arm.');
+  for (const st of stations) {
+    st.vacuumOn = false;
+    st.clampClosed = false;
+    enterReturnHome(st);
+    st.phase = 'HOMING';
+    st.detail = `${st.shortLabel}: Returning robot arm to home posture.`;
+  }
+  announceAction('Homing both robot arms.');
   syncControlInteractivity();
 }
 
@@ -2154,10 +2599,11 @@ ui.autoLoop.addEventListener('change', () => {
 });
 
 ui.btnPickFit.addEventListener('click', () => {
-  if (isCycleBusy() && state.phase !== 'HOMING') {
+  const phase = cellPhase();
+  if (isCycleBusy() && phase !== 'HOMING') {
     requestConfirm({
       title: 'Restart pick-and-fit?',
-      detail: `A cycle is already in phase ${state.phase}. Restarting abandons the current motion and starts Bay ${state.stockSlot} from pre-pick.`,
+      detail: `A cycle is already in phase ${phase}. Restarting abandons the current motion and starts Bay ${state.stockSlot} from pre-pick.`,
       confirmLabel: 'Restart cycle',
       onConfirm: () => beginPickFit(state.stockSlot),
     });
@@ -2175,11 +2621,11 @@ ui.btnAbort.addEventListener('click', () => {
   requestConfirm({
     title: 'Abort and restore cell?',
     detail: state.feedMode === 'conveyor'
-      ? 'Stops Auto-Demo, respawns both doors upstream on the conveyor, and idles the arm. Completed-cycle count is kept.'
-      : 'Stops Auto-Demo, returns both doors to the stock rack, and idles the arm. Completed-cycle count is kept.',
+      ? 'Stops Auto-Demo, respawns doors upstream on both conveyors, and idles both arms. Completed-cycle count is kept.'
+      : 'Stops Auto-Demo, returns doors to both stock racks, and idles both arms. Completed-cycle count is kept.',
     confirmLabel: 'Abort & restore',
     onConfirm: () => runAbortReset(state.feedMode === 'conveyor'
-      ? 'Cycle aborted — doors respawned on conveyor, robot idle.'
+      ? 'Cycle aborted — doors respawned on both conveyors, robots idle.'
       : 'Cycle aborted — cell restored to stock / idle.'),
   });
 });
@@ -2189,42 +2635,47 @@ ui.btnHome.addEventListener('click', () => {
 });
 
 ui.btnLatch.addEventListener('click', () => {
-  if (state.fittedSlot === null) {
-    announceAction('Blocked: no fitted door to latch yet. Run Pick & Fit to completion first.', { warn: true });
+  if (!anyStationFitted()) {
+    announceAction('Blocked: no fitted doors to latch yet. Run Pick & Fit to completion first.', { warn: true });
     return;
   }
-  if (!(isIdleLike() || state.phase === 'HOMING')) {
-    announceAction(`Blocked: latch waits until Done/Idle (now ${state.phase}).`, { warn: true });
+  const phase = cellPhase();
+  if (!(isIdleLike() || phase === 'HOMING')) {
+    announceAction(`Blocked: latch waits until Done/Idle (now ${phase}).`, { warn: true });
     return;
   }
   state.autoLoop = false;
   ui.autoLoop.checked = false;
   state.unlatched = !state.unlatched;
-  state.latchEngaged = !state.unlatched;
-  state.detail = state.unlatched
-    ? `Door ${state.fittedSlot} unlatched (swinging on A-pillar hinges).`
-    : `Door ${state.fittedSlot} latched shut.`;
-  announceAction(state.detail);
+  for (const st of stations) {
+    if (st.fittedSlot !== null) st.latchEngaged = !state.unlatched;
+  }
+  const msg = state.unlatched
+    ? 'R+L doors unlatched (swinging outward on A-pillar hinges).'
+    : 'R+L doors latched shut.';
+  for (const st of stations) st.detail = msg;
+  announceAction(msg);
   syncControlInteractivity();
 });
 
 ui.btnReset.addEventListener('click', () => {
+  const phase = cellPhase();
   if (isCycleBusy() || isCarryingDoor()) {
     requestConfirm({
       title: 'Reset during active work?',
       detail: state.feedMode === 'conveyor'
-        ? `Phase is ${state.phase}. Reset respawns both doors upstream on the conveyor and idles the arm.`
-        : `Phase is ${state.phase}. Reset restores both doors to stock and idles the arm (same recovery as Abort).`,
+        ? `Phase is ${phase}. Reset respawns doors upstream on both conveyors and idles both arms.`
+        : `Phase is ${phase}. Reset restores doors to both racks and idles both arms (same recovery as Abort).`,
       confirmLabel: 'Reset cell',
       onConfirm: () => runAbortReset(state.feedMode === 'conveyor'
-        ? 'Cell reset — doors respawned on conveyor, robot idle.'
-        : 'Cell reset — doors returned to stock, robot idle.'),
+        ? 'Cell reset — doors respawned on both conveyors, robots idle.'
+        : 'Cell reset — doors returned to stock, robots idle.'),
     });
     return;
   }
   runAbortReset(state.feedMode === 'conveyor'
-    ? 'Cell reset — doors respawned on conveyor, robot idle.'
-    : 'Cell reset — doors returned to stock, robot idle.');
+    ? 'Cell reset — doors respawned on both conveyors, robots idle.'
+    : 'Cell reset — doors returned to stock, robots idle.');
 });
 
 ui.feedMode.addEventListener('change', () => {
@@ -2248,7 +2699,9 @@ if (ui.btnGotoFeed) {
 
 ui.stockSlot.addEventListener('change', () => {
   state.stockSlot = Number(ui.stockSlot.value);
-  if (state.phase === 'IDLE') state.activeSlot = state.stockSlot;
+  for (const st of stations) {
+    if (st.phase === 'IDLE') st.activeSlot = state.stockSlot;
+  }
   announceAction(`Stock bay set to Bay ${state.stockSlot}.`);
   syncControlInteractivity();
 });
@@ -2322,9 +2775,11 @@ window.addEventListener('keydown', (ev) => {
 });
 
 function updateDashboard(dt) {
-  const fk = forwardKinematics(state.q);
-  const { Jp } = computeJacobian(state.q);
-  const qd = state.q.map((v, i) => (v - state.qPrev[i]) / Math.max(dt, 1e-4));
+  const st = primaryStation();
+  const st1 = stations[1];
+  const fk = forwardKinematics(st.q, st.side);
+  const { Jp } = computeJacobian(st.q, st.side);
+  const qd = st.q.map((v, i) => (v - st.qPrev[i]) / Math.max(dt, 1e-4));
   let vx = 0, vy = 0, vz = 0;
   for (let j = 0; j < 7; j++) {
     vx += Jp[0][j] * qd[j];
@@ -2332,56 +2787,55 @@ function updateDashboard(dt) {
     vz += Jp[2][j] * qd[j];
   }
   const tcpSpeed = Math.hypot(vx, vy, vz);
-  const reach = Math.hypot(fk.pos.x - state.q[0], fk.pos.y);
+  const reach = Math.hypot(fk.pos.x - st.q[0], fk.pos.y - ROBOT_Y[st.side]);
   const reachPct = (100 * reach) / MAX_ARM_REACH_M;
   const sigmaMin = minSingularValue3x7(Jp);
-  const payloadKg = state.vacuumOn ? DOOR_MASS_KG : 0.0;
+  const payloadKg = (st.vacuumOn ? DOOR_MASS_KG : 0.0) + (st1.vacuumOn ? DOOR_MASS_KG : 0.0);
 
-  // Approximate quasi-static joint efforts: gravity + carried payload via Jp^T * [0, 0, -m*g].
-  const fzPayload = -payloadKg * 9.81;
-  const armMassForce = -18.0 * 9.81; // Effective distal arm mass at shoulder/elbow.
+  const fzPayload = -(st.vacuumOn ? DOOR_MASS_KG : 0.0) * 9.81;
   let powerW = 0;
   for (let i = 0; i < 7; i++) {
     const fPayload = Jp[2][i] * fzPayload;
-    const fSelf = i === 2 ? -24.0 * Math.sin(state.q[2]) : i === 3 ? -10.0 * Math.cos(state.q[2] + state.q[3]) : 0;
+    const fSelf = i === 2 ? -24.0 * Math.sin(st.q[2]) : i === 3 ? -10.0 * Math.cos(st.q[2] + st.q[3]) : 0;
     const tau = fPayload + fSelf + (i === 0 ? 4.0 * qd[0] : 0.6 * qd[i]);
     powerW += Math.abs(tau * qd[i]);
     const qUnit = i === 0 ? 'm' : 'rad';
     const fUnit = i === 0 ? 'N' : 'Nm';
-    jointRows[i][1].textContent = `${state.q[i] >= 0 ? '+' : ''}${state.q[i].toFixed(3)} ${qUnit}`;
+    jointRows[i][1].textContent = `${st.q[i] >= 0 ? '+' : ''}${st.q[i].toFixed(3)} ${qUnit}`;
     jointRows[i][2].textContent = `${tau >= 0 ? '+' : ''}${tau.toFixed(1)} ${fUnit}`;
   }
 
-  const s = state.activeSlot;
-  const carT = getCarTarget();
-  const posErrMm = state.doorPos[s].distanceTo(carT) * 1000;
+  const s = st.activeSlot;
+  const carT = getCarTarget(0);
+  const posErrMm = st.doorPos[s].distanceTo(carT) * 1000;
   const targetQuat = new THREE.Quaternion();
-  const angErrDeg = THREE.MathUtils.radToDeg(state.doorQuat[s].angleTo(targetQuat));
-  const doorHingePos = new THREE.Vector3(0.252, 0, 0.04).applyQuaternion(state.doorQuat[s]).add(state.doorPos[s]);
+  const angErrDeg = THREE.MathUtils.radToDeg(st.doorQuat[s].angleTo(targetQuat));
+  const doorHingePos = new THREE.Vector3(0.252, 0, 0.04).applyQuaternion(st.doorQuat[s]).add(st.doorPos[s]);
   const carHingePos = new THREE.Vector3(carT.x + 0.252, carT.y, carT.z + 0.04);
-  const doorLatchPos = new THREE.Vector3(-0.250, 0, -0.03).applyQuaternion(state.doorQuat[s]).add(state.doorPos[s]);
+  const doorLatchPos = new THREE.Vector3(-0.250, 0, -0.03).applyQuaternion(st.doorQuat[s]).add(st.doorPos[s]);
   const carLatchPos = new THREE.Vector3(carT.x - 0.250, carT.y, carT.z - 0.03);
   const hingeGapMm = doorHingePos.distanceTo(carHingePos) * 1000;
   const latchGapMm = doorLatchPos.distanceTo(carLatchPos) * 1000;
 
+  const phase = cellPhase();
   const idleLike = isIdleLike();
-  const guide = PHASE_GUIDE[state.phase];
+  const guide = PHASE_GUIDE[phase];
   if (idleLike) {
     ui.badge.textContent = 'READY';
     ui.badge.className = 'badge badge-idle';
-  } else if (state.phase === 'HOMING') {
+  } else if (phase === 'HOMING') {
     ui.badge.textContent = 'HOMING';
     ui.badge.className = 'badge badge-busy';
-  } else if (state.phase === 'WAIT_CONVEYOR') {
+  } else if (phase === 'WAIT_CONVEYOR') {
     ui.badge.textContent = 'WAIT BELT';
     ui.badge.className = 'badge badge-busy';
-  } else if (state.phase === 'DEPART_CAR') {
+  } else if (phase === 'DEPART_CAR') {
     ui.badge.textContent = 'DEPART';
     ui.badge.className = 'badge badge-busy';
-  } else if (state.phase === 'CLEAR_STATION') {
+  } else if (phase === 'CLEAR_STATION') {
     ui.badge.textContent = 'CLEAR';
     ui.badge.className = 'badge badge-busy';
-  } else if (state.phase === 'ARRIVE_BIW') {
+  } else if (phase === 'ARRIVE_BIW') {
     ui.badge.textContent = 'ARRIVE';
     ui.badge.className = 'badge badge-busy';
   } else {
@@ -2389,15 +2843,15 @@ function updateDashboard(dt) {
     ui.badge.className = 'badge badge-run';
   }
   ui.phaseName.textContent = guide
-    ? `${state.phase} · Door ${s}`
-    : `PHASE: ${state.phase} (Door ${s})`;
-  ui.phaseDetail.textContent = state.detail;
-  ui.tGrip.textContent = `${state.vacuumOn ? 'ON' : 'OFF'} / ${state.clampClosed ? 'CLOSED' : 'OPEN'}`;
-  ui.tMounts.textContent = `${state.hingeEngaged ? 'SEATED' : 'OPEN'} / ${state.latchEngaged ? 'LOCKED' : 'OPEN'}`;
+    ? `${phase} · R+L Door ${s}`
+    : `PHASE: ${phase} (Door ${s})`;
+  ui.phaseDetail.textContent = st.detail;
+  ui.tGrip.textContent = `${st.vacuumOn || st1.vacuumOn ? 'ON' : 'OFF'} / ${st.clampClosed || st1.clampClosed ? 'CLOSED' : 'OPEN'}`;
+  ui.tMounts.textContent = `${st.hingeEngaged && st1.hingeEngaged ? 'SEATED (R+L)' : (st.hingeEngaged || st1.hingeEngaged ? 'PARTIAL' : 'OPEN')} / ${!state.unlatched && anyStationFitted() ? 'LOCKED' : 'OPEN'}`;
   ui.tErr.textContent = `${posErrMm.toFixed(2)} mm / ${angErrDeg.toFixed(2)} deg`;
   ui.tGaps.textContent = `${hingeGapMm.toFixed(1)} mm / ${latchGapMm.toFixed(1)} mm`;
-  ui.tCycle.textContent = `${state.cycleTime.toFixed(2)} s / ${state.completedCycles} done`;
-  ui.tVerified.textContent = state.fitVerified ? 'PASS (<= 0.05 mm)' : 'PENDING';
+  ui.tCycle.textContent = `${st.cycleTime.toFixed(2)} s / ${state.completedCycles} done`;
+  ui.tVerified.textContent = st.fitVerified && st1.fitVerified ? 'PASS (R+L <= 0.05 mm)' : 'PENDING';
 
   ui.kTcp.textContent = `${fk.pos.x >= 0 ? '+' : ''}${fk.pos.x.toFixed(3)}, ${fk.pos.y >= 0 ? '+' : ''}${fk.pos.y.toFixed(3)}, ${fk.pos.z >= 0 ? '+' : ''}${fk.pos.z.toFixed(3)} m`;
   ui.kVel.textContent = `${tcpSpeed.toFixed(3)} m/s`;
@@ -2424,104 +2878,122 @@ function resizeRenderer() {
 window.addEventListener('resize', resizeRenderer);
 resizeRenderer();
 
+function stepStation(st, dt) {
+  st.qPrev = st.q.slice();
+  if (st.phase !== 'IDLE' && st.phase !== 'DONE' && st.phase !== 'HOMING' && !state.linePhase) {
+    st.cycleTime += dt;
+  }
+
+  if (state.linePhase) {
+    return;
+  }
+  if (st.segTraj) {
+    st.segElapsed += dt;
+    const u = st.segElapsed / st.segDuration;
+    st.q = sampleTrajectory(st.segTraj, u);
+    if (u >= 1.0) {
+      st.segTraj = null;
+      if (st.phase === 'PRE_PICK') enterApproachPick(st);
+      else if (st.phase === 'APPROACH_PICK') enterGrasp(st);
+      else if (st.phase === 'LIFT_FROM_STOCK') enterRetractStock(st);
+      else if (st.phase === 'RETRACT_FROM_STOCK') enterSwingToCar(st);
+      else if (st.phase === 'SWING_TO_CAR') enterPreFitAlign(st);
+      else if (st.phase === 'PRE_FIT_ALIGN') enterInsertDoor(st);
+      else if (st.phase === 'INSERT_DOOR') enterSeatAndLatch(st);
+      else if (st.phase === 'SEAT_AND_LATCH') {
+        st.phase = 'SEAT_SETTLE';
+        st.dwellTimer = 0.25 / state.speedScale;
+      } else if (st.phase === 'RELEASE_AND_RETRACT') enterReturnHome(st);
+      else if (st.phase === 'RETURN_HOME') {
+        st.phase = 'VERIFY_SETTLED';
+        st.detail = `${st.shortLabel}: Robot parked; verifying settled door fit accuracy...`;
+        st.dwellTimer = 0.45;
+      } else if (st.phase === 'HOMING') {
+        st.phase = 'IDLE';
+        st.detail = `${st.shortLabel}: Robot at home posture.`;
+      }
+    }
+  } else if (st.phase === 'WAIT_CONVEYOR') {
+    if (isDoorReady(st, st.activeSlot)) {
+      if (st.waitHoldTimer > 0) {
+        st.waitHoldTimer -= dt;
+        const belt = doorById(st.beltDoorId[st.activeSlot]);
+        st.detail = `WAIT — ${st.shortLabel} Bay ${st.activeSlot} door #${belt?.id ?? '?'} held at window (BIW-${String(state.biwSerial).padStart(2, '0')}).`;
+      } else {
+        enterPrePick(st);
+      }
+    }
+  } else if (st.phase === 'GRASP') {
+    if (!st.vacuumOn || st.eoatDoorId == null) {
+      if (state.feedMode === 'conveyor') {
+        st.phase = 'WAIT_CONVEYOR';
+        st.detail = `${st.shortLabel}: Grasp missed — waiting for door at Bay ${st.activeSlot} window…`;
+      } else {
+        st.phase = 'IDLE';
+        st.detail = `${st.shortLabel}: Grasp missed — ready for next command.`;
+      }
+      st.dwellTimer = 0;
+      st.segTraj = null;
+    } else {
+      st.dwellTimer -= dt;
+      if (st.dwellTimer <= 0) enterLift(st);
+    }
+  } else if (st.phase === 'SEAT_SETTLE') {
+    st.dwellTimer -= dt;
+    if (st.dwellTimer <= 0) enterReleaseAndRetract(st);
+  } else if (st.phase === 'VERIFY_SETTLED') {
+    st.dwellTimer -= dt;
+    if (st.dwellTimer <= 0) {
+      st.fitVerified = true;
+      st.phase = 'DONE';
+      st.detail = `${st.shortLabel}: Door #${st.fittedDoorId ?? st.activeSlot} fitted on BIW-${String(state.biwSerial).padStart(2, '0')}.`;
+    }
+  }
+}
+
 function tick(now) {
   requestAnimationFrame(tick);
   const dt = Math.min(0.05, (now - lastTime) / 1000);
   lastTime = now;
-  state.qPrev = state.q.slice();
 
-  if (state.phase !== 'IDLE' && state.phase !== 'DONE' && state.phase !== 'HOMING' && !isLineFeedPhase(state.phase)) {
-    state.cycleTime += dt;
-  }
-
-  if (isLineFeedPhase(state.phase)) {
+  if (state.linePhase) {
+    for (const st of stations) st.qPrev = st.q.slice();
     updateCarAdvance(dt);
-  } else if (state.segTraj) {
-    state.segElapsed += dt;
-    const u = state.segElapsed / state.segDuration;
-    state.q = sampleTrajectory(state.segTraj, u);
-    if (u >= 1.0) {
-      state.segTraj = null;
-      if (state.phase === 'PRE_PICK') enterApproachPick();
-      else if (state.phase === 'APPROACH_PICK') enterGrasp();
-      else if (state.phase === 'LIFT_FROM_STOCK') enterRetractStock();
-      else if (state.phase === 'RETRACT_FROM_STOCK') enterSwingToCar();
-      else if (state.phase === 'SWING_TO_CAR') enterPreFitAlign();
-      else if (state.phase === 'PRE_FIT_ALIGN') enterInsertDoor();
-      else if (state.phase === 'INSERT_DOOR') enterSeatAndLatch();
-      else if (state.phase === 'SEAT_AND_LATCH') {
-        state.phase = 'SEAT_SETTLE';
-        state.dwellTimer = 0.25 / state.speedScale;
-      } else if (state.phase === 'RELEASE_AND_RETRACT') enterReturnHome();
-      else if (state.phase === 'RETURN_HOME') {
-        state.phase = 'VERIFY_SETTLED';
-        state.detail = 'Robot parked; verifying settled door fit accuracy...';
-        state.dwellTimer = 0.45;
-      } else if (state.phase === 'HOMING') {
-        state.phase = 'IDLE';
-        state.detail = 'Robot at home posture.';
-      }
+  } else {
+    for (const st of stations) {
+      stepStation(st, dt);
     }
-  } else if (state.phase === 'WAIT_CONVEYOR') {
-    if (isDoorReady(state.activeSlot)) {
-      if (state.waitHoldTimer > 0) {
-        state.waitHoldTimer -= dt;
-        const belt = doorById(state.beltDoorId[state.activeSlot]);
-        state.detail = `WAIT — Bay ${state.activeSlot} door #${belt?.id ?? '?'} held at pick window (BIW-${String(state.biwSerial).padStart(2, '0')}).`;
-      } else {
-        enterPrePick();
-      }
-    }
-  } else if (state.phase === 'GRASP') {
-    if (!state.vacuumOn || state.eoatDoorId == null) {
-      // Do not continue the fit cycle empty-handed.
-      if (state.feedMode === 'conveyor') {
-        state.phase = 'WAIT_CONVEYOR';
-        state.detail = `Grasp missed — waiting for a door at Bay ${state.activeSlot} pick window…`;
-      } else {
-        state.phase = 'IDLE';
-        state.detail = 'Grasp missed — no door on EOAT. Ready for next command.';
-      }
-      state.dwellTimer = 0;
-      state.segTraj = null;
-    } else {
-      state.dwellTimer -= dt;
-      if (state.dwellTimer <= 0) enterLift();
-    }
-  } else if (state.phase === 'SEAT_SETTLE') {
-    state.dwellTimer -= dt;
-    if (state.dwellTimer <= 0) enterReleaseAndRetract();
-  } else if (state.phase === 'VERIFY_SETTLED') {
-    state.dwellTimer -= dt;
-    if (state.dwellTimer <= 0) {
-      state.fitVerified = true;
+    if (allStationsDone() && !state.biwDoneCounted) {
+      state.biwDoneCounted = true;
       state.completedCycles += 1;
-      state.phase = 'DONE';
-      state.detail = `Door #${state.fittedDoorId ?? state.activeSlot} fitted on BIW-${String(state.biwSerial).padStart(2, '0')} — next: depart this body, arrive empty BIW.`;
       state.dwellTimer = 2.2;
-    }
-  } else if (state.autoLoop && state.phase === 'DONE') {
-    state.dwellTimer -= dt;
-    if (state.dwellTimer <= 0) {
-      // Same-side line feed: advance next car body, then pick the selected bay again.
-      beginCarAdvance(state.stockSlot);
-    }
-  } else if (state.autoLoop && state.phase === 'IDLE') {
-    state.dwellTimer -= dt;
-    if (state.dwellTimer <= 0) {
-      startCycle(state.stockSlot);
+      setStationSignal('green');
+      const msg = `GREEN SIGNAL — Both R+L doors fitted on BIW-${String(state.biwSerial).padStart(2, '0')}; next BIW cleared to advance.`;
+      for (const st of stations) st.detail = msg;
+    } else if (state.autoLoop && allStationsDone()) {
+      state.dwellTimer -= dt;
+      if (state.dwellTimer <= 0) {
+        beginCarAdvance(state.stockSlot);
+      }
+    } else if (state.autoLoop && stations.every((st) => st.phase === 'IDLE')) {
+      state.dwellTimer -= dt;
+      if (state.dwellTimer <= 0) {
+        startAllStations(state.stockSlot);
+      }
     }
   }
 
-  // Animate clamp jaws & vacuum LED.
-  const targetClamp = state.clampClosed ? 1.0 : 0.0;
-  state.clampNorm += (targetClamp - state.clampNorm) * 0.22;
-  clampTop.position.z = 0.068 - 0.026 * state.clampNorm;
-  clampBot.position.z = -0.068 + 0.026 * state.clampNorm;
-  vacLed.visible = state.vacuumOn;
+  for (const st of stations) {
+    const targetClamp = st.clampClosed ? 1.0 : 0.0;
+    st.clampNorm += (targetClamp - st.clampNorm) * 0.22;
+    st.hw.clampTop.position.z = 0.068 - 0.026 * st.clampNorm;
+    st.hw.clampBot.position.z = -0.068 + 0.026 * st.clampNorm;
+    st.hw.vacLed.visible = st.vacuumOn;
+    applyJoints(st.hw, st.q);
+  }
 
-  updateConveyor(dt);
-  applyJoints(state.q);
+  updateAllConveyors(dt);
+  updateCarConveyor(dt);
   updateDoorAttachment();
   syncDoorMeshes();
   updateDashboard(dt);
