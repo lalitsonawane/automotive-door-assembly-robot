@@ -26,7 +26,9 @@ Added a **Conveyor** feed mode beside the existing stock rack in the browser 3D 
 ## Open follow-ups
 
 - Optional MuJoCo MJCF conveyor + car-line drive mirroring the same pick-window / advance contract.
+- **Superseded for line-continuity UX:** see `docs/notes/2026-12-06-conveyor-line-continuity.md` (`DEPART_CAR` / `CLEAR_STATION` / `ARRIVE_BIW` replace single `ADVANCE_CAR`).
 
 ## Notion
 
-- https://app.notion.com/p/42e89f54d2c2817d9fd1e55bebbd5956
+- https://app.notion.com/p/42e89f54d2c2817d9fd1e55bebbd5956 (Status: Superseded)
+- Successor: https://app.notion.com/p/42e89f54d2c281eaaaa9d5a69eecfed7
