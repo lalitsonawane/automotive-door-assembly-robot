@@ -361,6 +361,9 @@ function acquireFreeDoor(lane) {
 }
 function releaseDoorToPool(door) {
   if (!door) return;
+  if (door.mesh.parent && door.mesh.parent !== worldRoot) {
+    worldRoot.attach(door.mesh);
+  }
   door.status = 'free';
   door.heldAtWindow = false;
   door.ready = false;
@@ -658,10 +661,16 @@ function syncLaneFlags(slot) {
 function syncDoorMeshes() {
   for (const d of doorPool) {
     if (d.status === 'free') {
+      if (d.mesh.parent !== worldRoot) worldRoot.add(d.mesh);
       d.mesh.visible = false;
       continue;
     }
     d.mesh.visible = true;
+    // While parented to the EOAT, the robot hierarchy drives the mesh — don't stomp local pose.
+    if (d.status === 'eoat' && d.mesh.parent === eoatGrp) {
+      continue;
+    }
+    if (d.mesh.parent !== worldRoot) worldRoot.add(d.mesh);
     d.mesh.position.copy(d.pos);
     d.mesh.quaternion.copy(d.quat);
   }
@@ -782,11 +791,9 @@ function updateConveyor(dt) {
   const v = beltVelocity();
   updateBeltVisuals(dt, running);
 
-  const pickingCommitted = state.phase !== 'IDLE'
-    && state.phase !== 'DONE'
-    && state.phase !== 'WAIT_CONVEYOR'
-    && state.phase !== 'HOMING'
-    && state.phase !== 'ADVANCE_CAR';
+  // Only pin the pick-target during approach — not during swing/fit/return.
+  const pinningPickDoor = (state.phase === 'PRE_PICK' || state.phase === 'APPROACH_PICK')
+    && state.eoatDoorId == null;
 
   for (let slot = 0; slot < 2; slot++) {
     // Ensure each lane has a head-of-line belt door (even while EOAT/fitted hold other instances).
@@ -798,8 +805,8 @@ function updateConveyor(dt) {
 
     const pickX = STOCK_BAY_X[slot];
 
-    // Pin the door being picked once the arm has committed (PRE_PICK+).
-    if (pickingCommitted && state.activeSlot === slot && state.eoatDoorId == null) {
+    // Pin the door being picked once the arm has committed to approach.
+    if (pinningPickDoor && state.activeSlot === slot) {
       belt.pos.set(pickX, STOCK_DOOR_Y, CONVEYOR_DOOR_Z);
       belt.quat.setFromAxisAngle(new THREE.Vector3(0, 0, 1), Math.PI);
       belt.ready = true;
@@ -1022,27 +1029,88 @@ function enterApproachPick() {
   scheduleSeg(pts, 0.75, 'APPROACH_PICK', `Linear Cartesian approach to door ${state.activeSlot} pickup pad.`);
 }
 
+function findDoorAtPickWindow(slot) {
+  const pickX = STOCK_BAY_X[slot];
+  const head = doorById(state.beltDoorId[slot]);
+  if (head && (head.status === 'belt' || head.status === 'rack')) return head;
+  const atWindow = doorPool.find((d) => (
+    d.lane === slot
+    && (d.status === 'belt' || d.status === 'rack')
+    && (d.ready || d.heldAtWindow || Math.abs(d.pos.x - pickX) <= CONVEYOR_PICK_TOL * 3)
+  ));
+  if (atWindow) return atWindow;
+  const laneBelts = doorPool.filter((d) => d.lane === slot && (d.status === 'belt' || d.status === 'rack'));
+  if (!laneBelts.length) return null;
+  laneBelts.sort((a, b) => Math.abs(a.pos.x - pickX) - Math.abs(b.pos.x - pickX));
+  return laneBelts[0];
+}
+
+function attachDoorMeshToEoat(door) {
+  // Ensure mesh pose is expressed in worldRoot, then reparent while preserving world transform
+  // so the panel leaves the belt with the EOAT (vacuum payload).
+  if (door.mesh.parent !== worldRoot) {
+    worldRoot.attach(door.mesh);
+  }
+  door.mesh.position.copy(door.pos);
+  door.mesh.quaternion.copy(door.quat);
+  door.mesh.updateMatrixWorld(true);
+  eoatGrp.attach(door.mesh);
+  door.mesh.updateMatrixWorld(true);
+}
+
+function detachDoorMeshToWorld(door) {
+  if (!door) return;
+  if (door.mesh.parent !== worldRoot) {
+    worldRoot.attach(door.mesh);
+  }
+  door.pos.copy(door.mesh.position);
+  door.quat.copy(door.mesh.quaternion);
+}
+
 function enterGrasp() {
   state.phase = 'GRASP';
-  state.detail = `Vacuum ON + clamp jaws closed on door ${state.activeSlot}.`;
   state.clampClosed = true;
-  state.vacuumOn = true;
-  // Transfer the belt head instance to EOAT, then immediately spawn a NEW door upstream.
   const slot = state.activeSlot;
-  const picked = doorById(state.beltDoorId[slot]);
-  if (picked && picked.status === 'belt') {
-    picked.status = 'eoat';
-    picked.heldAtWindow = false;
-    picked.ready = false;
-    state.eoatDoorId = picked.id;
-    state.beltDoorId[slot] = null;
+
+  // Must bind a real door instance — never claim vacuum success without a payload mesh.
+  let picked = findDoorAtPickWindow(slot);
+  if (!picked && state.feedMode === 'conveyor') {
+    picked = spawnDoorOnConveyor(slot);
+    if (picked) {
+      picked.pos.set(STOCK_BAY_X[slot], STOCK_DOOR_Y, CONVEYOR_DOOR_Z);
+      picked.heldAtWindow = true;
+      picked.ready = true;
+    }
   }
+  if (!picked) {
+    state.vacuumOn = false;
+    state.clampClosed = false;
+    state.detail = `Grasp failed — no door available at Bay ${slot} pick window.`;
+    state.segTraj = null;
+    state.dwellTimer = 0.2;
+    return;
+  }
+
+  picked.status = 'eoat';
+  picked.heldAtWindow = false;
+  picked.ready = false;
+  state.eoatDoorId = picked.id;
+  if (state.beltDoorId[slot] === picked.id) state.beltDoorId[slot] = null;
   state.doorOnBelt[slot] = false;
   state.doorReady[slot] = false;
   state.doorHeldAtWindow[slot] = false;
+  state.vacuumOn = true;
+
+  // Snap mesh onto EOAT hierarchy so the door physically leaves the belt with the arm.
+  attachDoorMeshToEoat(picked);
+  state.doorPos[slot].copy(picked.pos);
+  state.doorQuat[slot].copy(picked.quat);
+
   if (state.feedMode === 'conveyor') {
     const next = spawnDoorOnConveyor(slot);
-    state.detail = `Vacuum ON on door #${state.eoatDoorId} (Bay ${slot}). New door #${next?.id ?? '?'} released upstream on the belt.`;
+    state.detail = `Vacuum ON — grasped door #${picked.id} (Bay ${slot}). New door #${next?.id ?? '?'} released upstream.`;
+  } else {
+    state.detail = `Vacuum ON + clamp jaws closed on door ${slot} (#${picked.id}).`;
   }
   state.segTraj = null;
   state.dwellTimer = 0.35 / state.speedScale;
@@ -1124,8 +1192,13 @@ function enterReleaseAndRetract() {
   state.clampClosed = false;
   const carried = doorById(state.eoatDoorId);
   if (carried) {
+    detachDoorMeshToWorld(carried);
     carried.status = 'fitted';
     state.fittedDoorId = carried.id;
+    // Seat onto car hinges immediately after detaching from EOAT.
+    const carT = getCarTarget();
+    carried.pos.set(carT.x, carT.y, carT.z);
+    carried.quat.setFromAxisAngle(new THREE.Vector3(0, 0, 1), 0);
     state.doorPos[state.activeSlot].copy(carried.pos);
     state.doorQuat[state.activeSlot].copy(carried.quat);
   }
@@ -1154,13 +1227,24 @@ function sampleTrajectory(pts, u) {
 function updateDoorAttachment() {
   const eoat = doorById(state.eoatDoorId);
   if (state.vacuumOn && eoat) {
-    // EOAT suction site holds door pickup site (at [0, -0.030, 0] in door frame, rotated +90 deg Z).
-    const fk = forwardKinematics(state.q);
-    const RzNeg90 = new THREE.Matrix4().makeRotationZ(-Math.PI / 2);
-    const Rdoor = new THREE.Matrix4().multiplyMatrices(fk.R_ee, RzNeg90);
-    eoat.quat.setFromRotationMatrix(Rdoor);
-    const offset = fk.xAxis.clone().multiplyScalar(0.030);
-    eoat.pos.copy(fk.pos).add(offset);
+    // Prefer hierarchy parenting (set in enterGrasp). Refresh MuJoCo-frame telemetry from FK.
+    if (eoat.mesh.parent !== eoatGrp) {
+      const fk = forwardKinematics(state.q);
+      const RzNeg90 = new THREE.Matrix4().makeRotationZ(-Math.PI / 2);
+      const Rdoor = new THREE.Matrix4().multiplyMatrices(fk.R_ee, RzNeg90);
+      eoat.quat.setFromRotationMatrix(Rdoor);
+      const offset = fk.xAxis.clone().multiplyScalar(0.030);
+      eoat.pos.copy(fk.pos).add(offset);
+      attachDoorMeshToEoat(eoat);
+    } else {
+      // Keep logical pose in sync for fit-error telemetry (FK suction frame).
+      const fk = forwardKinematics(state.q);
+      const RzNeg90 = new THREE.Matrix4().makeRotationZ(-Math.PI / 2);
+      const Rdoor = new THREE.Matrix4().multiplyMatrices(fk.R_ee, RzNeg90);
+      eoat.quat.setFromRotationMatrix(Rdoor);
+      const offset = fk.xAxis.clone().multiplyScalar(0.030);
+      eoat.pos.copy(fk.pos).add(offset);
+    }
     state.doorPos[eoat.lane].copy(eoat.pos);
     state.doorQuat[eoat.lane].copy(eoat.quat);
     return;
@@ -1168,6 +1252,7 @@ function updateDoorAttachment() {
 
   const fitted = doorById(state.fittedDoorId);
   if (fitted && state.fittedSlot === fitted.lane) {
+    if (fitted.mesh.parent !== worldRoot) worldRoot.attach(fitted.mesh);
     const carT = getCarTarget();
     const targetAngle = state.unlatched ? -0.82 : 0.0;
     state.swingAngle += (targetAngle - state.swingAngle) * 0.10;
@@ -1381,7 +1466,7 @@ function isWaitingConveyor() {
 }
 
 function isCarryingDoor() {
-  return state.vacuumOn;
+  return state.vacuumOn && state.eoatDoorId != null;
 }
 
 function cycleStepIndex(phase) {
@@ -1565,8 +1650,8 @@ function updateOperatorGuide() {
   ui.eoatVac.className = `eoat-pill ${state.vacuumOn ? 'eoat-on' : 'eoat-off'}`;
   ui.eoatClamp.textContent = state.clampClosed ? 'CLOSED' : 'OPEN';
   ui.eoatClamp.className = `eoat-pill ${state.clampClosed ? 'eoat-on' : 'eoat-off'}`;
-  if (state.vacuumOn) {
-    ui.eoatPayload.textContent = `Door ${state.activeSlot} (${DOOR_MASS_KG} kg)`;
+  if (state.vacuumOn && state.eoatDoorId != null) {
+    ui.eoatPayload.textContent = `Door ${state.activeSlot} #${state.eoatDoorId} (${DOOR_MASS_KG} kg)`;
     ui.eoatPayload.className = 'eoat-pill eoat-on';
   } else {
     ui.eoatPayload.textContent = 'Empty';
@@ -1683,7 +1768,10 @@ function runAbortReset(message) {
 
 function dropEoatDoorToPool() {
   const eoat = doorById(state.eoatDoorId);
-  if (eoat) releaseDoorToPool(eoat);
+  if (eoat) {
+    detachDoorMeshToWorld(eoat);
+    releaseDoorToPool(eoat);
+  }
   state.eoatDoorId = null;
   state.vacuumOn = false;
   state.clampClosed = false;
@@ -2037,8 +2125,21 @@ function tick(now) {
       enterPrePick();
     }
   } else if (state.phase === 'GRASP') {
-    state.dwellTimer -= dt;
-    if (state.dwellTimer <= 0) enterLift();
+    if (!state.vacuumOn || state.eoatDoorId == null) {
+      // Do not continue the fit cycle empty-handed.
+      if (state.feedMode === 'conveyor') {
+        state.phase = 'WAIT_CONVEYOR';
+        state.detail = `Grasp missed — waiting for a door at Bay ${state.activeSlot} pick window…`;
+      } else {
+        state.phase = 'IDLE';
+        state.detail = 'Grasp missed — no door on EOAT. Ready for next command.';
+      }
+      state.dwellTimer = 0;
+      state.segTraj = null;
+    } else {
+      state.dwellTimer -= dt;
+      if (state.dwellTimer <= 0) enterLift();
+    }
   } else if (state.phase === 'SEAT_SETTLE') {
     state.dwellTimer -= dt;
     if (state.dwellTimer <= 0) enterReleaseAndRetract();
