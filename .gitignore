@@ -8,3 +8,7 @@ dist/
 build/
 .DS_Store
 scene.xml
+xcuserdata/
+DerivedData/
+*.xcuserstate
+.lim/

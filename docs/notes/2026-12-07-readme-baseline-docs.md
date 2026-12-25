@@ -12,6 +12,7 @@ Rewrote `README.md` against baseline `dacf517` (Antigravity dual-station + car c
 - Use keyboard shortcuts (`P` / `H` / `L` / `R` / `A` / `Esc`)
 - See dual-side layout + Andon signal meaning
 - Find browser twin vs MuJoCo files in the repo layout
+- Open the native macOS operator app at `macos/DoorCellOperator` (added 2026-12-26; browser twin and Python stack unchanged)
 
 Committed screenshots/diagram under `docs/assets/` so GitHub renders them.
 
