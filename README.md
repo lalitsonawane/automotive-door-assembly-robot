@@ -1,10 +1,11 @@
 # Automotive Door Pick-and-Fit Factory Robot
 
-A factory robotics cell that picks automotive doors and fits them onto a car body-in-white (BIW). The **browser twin** is the operator-facing path; the Python/MuJoCo stack remains for physics verification.
+A factory robotics cell that picks automotive doors and fits them onto a car body-in-white (BIW). The **browser twin** is the operator-facing path; the Python/MuJoCo stack remains for physics verification. A native **macOS operator app** lives alongside both.
 
 | Path | What you get |
 | --- | --- |
 | **Browser 3D twin** (`index.html` + `web/`) | Instant Three.js dual-side cell + operator dashboard. Analytical Jacobian DLS IK — no MuJoCo install. |
+| **macOS operator app** (`macos/DoorCellOperator`) | Native SwiftUI dashboard + SceneKit dual-side cell. Rack/Conveyor feed, Auto-Demo, Andon, EOAT, and Pick & Fit cycle. |
 | **Full MuJoCo + Studio** (Python) | Rigid-body physics, Mink/DAQP IK, vacuum welds & hinge/latch constraints, Dear ImGui dashboard. Rack-fed today (no MJCF conveyor yet). |
 
 **Baseline:** `dacf517` (Antigravity / hydrogen dual-station + car conveyor fixes on `main`). Prefer continuing from this SHA rather than redoing earlier conveyor UI-only passes.
@@ -27,6 +28,22 @@ python3 -m http.server 8000
 Open [http://localhost:8000/](http://localhost:8000/).
 
 No build step — `index.html` loads Three.js from a CDN import map and `web/app.js` as an ES module.
+
+### macOS operator app
+
+Requires macOS 14+ and Xcode.
+
+```bash
+open macos/DoorCellOperator/DoorCellOperator.xcodeproj
+```
+
+Or from the project directory:
+
+```bash
+xcodebuild -project macos/DoorCellOperator/DoorCellOperator.xcodeproj -scheme DoorCellOperator -configuration Debug
+```
+
+The window is a native operator console: left dashboard (Door feed, Operator Guide, EOAT, bay cards, Andon, Cell Controls) and a SceneKit dual-side cell on the right. Keyboard shortcuts match the browser twin (`P` / `H` / `L` / `R` / `A` / `Esc`). The browser twin and Python/MuJoCo stack are unchanged.
 
 ## Operator dashboard
 
@@ -146,6 +163,7 @@ Focus the page (not a text field), then:
 index.html              Browser twin shell + operator dashboard markup
 web/app.js              Three.js dual-side scene, analytical IK, FSM twin, UI
 web/styles.css          Dashboard layout (controls stay out of the viewport)
+macos/DoorCellOperator  Native macOS operator app (SwiftUI + SceneKit)
 docs/assets/            Screenshots + diagrams linked from this README
 docs/notes/             Notion session mirrors
 docs/notion-sync.md     Repo ↔ Notion page index
