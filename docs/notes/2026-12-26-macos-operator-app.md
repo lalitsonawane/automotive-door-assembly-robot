@@ -20,6 +20,7 @@ Built and launched on a Limrun cloud Mac (`DoorCellOperator.app`, bundle `com.la
 - Repo: `macos/DoorCellOperator/`, `README.md`, `docs/notes/2026-12-26-macos-operator-app.md`, `docs/notion-sync.md`
 - Open: `macos/DoorCellOperator/DoorCellOperator.xcodeproj`
 - Branch: `lalit_cursor/macos-door-cell-operator-5a76`
+- PR: https://github.com/lalitsonawane/automotive-door-assembly-robot/pull/8
 
 ## Open follow-ups
 
@@ -28,4 +29,4 @@ Built and launched on a Limrun cloud Mac (`DoorCellOperator.app`, bundle `com.la
 
 ## Notion
 
-- Created with this session; URL recorded in `docs/notion-sync.md` after the library page exists.
+- https://app.notion.com/p/44189f54d2c2811da39bc2a11c8fe4be
